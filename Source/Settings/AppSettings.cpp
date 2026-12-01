@@ -49,6 +49,13 @@ File AppSettings::getLogDir() const           { return getDataDir().getChildFile
 File AppSettings::getPluginCacheFile() const  { return getDataDir().getChildFile ("plugin-cache.xml"); }
 File AppSettings::getDeadMansFile() const     { return getDataDir().getChildFile ("plugin-scan-deadman.txt"); }
 File AppSettings::getAutosaveFile() const     { return getDataDir().getChildFile ("autosave.nchain"); }
+File AppSettings::getIgnoredPluginsFile() const { return getDataDir().getChildFile ("plugin-ignored.txt"); }
+File AppSettings::getCrashDir() const         { return getDataDir().getChildFile ("crashes"); }
+File AppSettings::getSessionLockFile() const  { return getDataDir().getChildFile ("session.lock"); }
+File AppSettings::getHeartbeatFile() const    { return getDataDir().getChildFile ("heartbeat.txt"); }
+
+bool AppSettings::isNeuralDspOnly()           { return file().getBoolValue ("neuralDspOnly", true); }
+void AppSettings::setNeuralDspOnly (bool b)   { file().setValue ("neuralDspOnly", b); }
 
 StringArray AppSettings::getCustomPluginFolders()
 {

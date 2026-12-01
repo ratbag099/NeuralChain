@@ -2,13 +2,15 @@
 #include "Common.h"
 #include "Audio/ChainEngine.h"
 #include "Plugins/PluginScanner.h"
-#include "UI/ChainView.h"
+#include "UI/ChainBoard.h"
 #include "UI/LevelMeter.h"
 #include "UI/ParameterPanel.h"
 #include "UI/PluginBrowser.h"
 #include "UI/PluginWindow.h"
+#include "UI/Theme.h"
 
-/** Main window content: plugin browser | chain | parameter panel, with input/master controls and a status bar. */
+/** Main window content: plugin browser | pedalboard (chain cards) over the full parameter panel,
+    with input/master controls and a status bar. */
 class MainComponent final : public Component,
                             public DragAndDropContainer,
                             private ChangeListener,
@@ -33,15 +35,17 @@ private:
     void writeChain (const File&);
     void updateFileLabel();
     void showAudioSettings();
-    void togglePluginWindow (int slotIndex);
+    void togglePluginWindow (SlotProcessor*);
     void applyTheme (bool dark);
     void syncStageControls();
     void updateStatusBar();
-    void showMessage (const String&);
+    void heartbeat (bool writeToDisk);
+    void openCrashFolder();
+    void showMessage (const String&, int milliseconds = 10000);
 
     // Declaration order matters for destruction: the look-and-feel outlives all components,
     // and the engine outlives the editor windows and the parameter panel.
-    LookAndFeel_V4 lnf;
+    NeuralLookAndFeel lnf;
     AudioPluginFormatManager formatManager;
     KnownPluginList knownList;
     AudioDeviceManager deviceManager;
@@ -50,11 +54,11 @@ private:
     std::map<SlotProcessor*, std::unique_ptr<PluginWindow>> windows;
 
     PluginBrowser browser { knownList, scanner };
-    ChainView chainView { engine };
+    ChainBoard board { engine };
     ParameterPanel paramPanel;
 
     TextButton newButton { "New" }, openButton { "Open..." }, saveButton { "Save" }, saveAsButton { "Save as..." },
-               audioButton { "Audio settings..." }, themeButton { "Light / dark" };
+               audioButton { "Audio settings..." }, themeButton { "Light / dark" }, crashButton { "Crash logs" };
     Label fileLabel;
 
     Label inputLabel { {}, "INPUT" }, masterLabel { {}, "MASTER" };
@@ -68,7 +72,9 @@ private:
     File currentFile;
     std::unique_ptr<FileChooser> chooser;
     uint32 messageExpiry = 0;
+    uint32 startTimeMs = 0;
     int tick = 0;
+    int lastLoggedXruns = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

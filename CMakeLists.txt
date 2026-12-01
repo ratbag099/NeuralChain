@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(NeuralChain VERSION 0.1.0 LANGUAGES C CXX)
+project(NeuralChain VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,6 +39,12 @@ target_compile_definitions(NeuralChain PRIVATE
     JUCE_STRICT_REFCOUNTEDPOINTER=1
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:NeuralChain,JUCE_PRODUCT_NAME>"
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:NeuralChain,JUCE_VERSION>")
+
+# Always produce a .pdb (also in Release) so addresses in crash reports can be mapped back to source lines.
+if(MSVC)
+    target_compile_options(NeuralChain PRIVATE /Zi)
+    target_link_options(NeuralChain PRIVATE /DEBUG /OPT:REF /OPT:ICF)
+endif()
 
 if(WIN32 AND NEURALCHAIN_ASIO_SDK_PATH AND EXISTS "${NEURALCHAIN_ASIO_SDK_PATH}/common/asio.h")
     message(STATUS "NeuralChain: ASIO enabled (${NEURALCHAIN_ASIO_SDK_PATH})")

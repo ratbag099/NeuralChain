@@ -17,6 +17,7 @@ public:
     // Chain access
     int getNumSlots() const noexcept                { return (int) slotNodes.size(); }
     SlotProcessor* getSlot (int index) const;
+    int indexOfSlot (const SlotProcessor*) const;
     int getLastInsertedIndex() const noexcept       { return lastInsertedIndex; }
     bool isLoading() const noexcept                 { return loading; }
 
@@ -55,6 +56,8 @@ private:
         bool bypass = false;
         float inDb = 0.0f, outDb = 0.0f;
         MemoryBlock state;
+        bool hasKnobs = false;                       // false: no selection saved yet -> auto-pick
+        std::vector<SlotProcessor::KnobRef> knobs;
     };
 
     struct LoadJob

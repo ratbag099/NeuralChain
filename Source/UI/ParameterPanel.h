@@ -4,7 +4,8 @@
 
 /** Shows every parameter of the selected plugin: grouped by the plugin's own parameter groups
     (or by name prefix for flat lists), searchable, with the value shown as text ("-6.2 dB"). */
-class ParameterPanel final : public Component
+class ParameterPanel final : public Component,
+                             private Timer
 {
 public:
     ParameterPanel();
@@ -24,6 +25,8 @@ public:
 private:
     class ParamRow;
     class Content;
+
+    void timerCallback() override;
 
     SlotProcessor* slot = nullptr;
 

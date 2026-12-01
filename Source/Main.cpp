@@ -1,6 +1,8 @@
 #include "Common.h"
 #include "Settings/AppSettings.h"
+#include "Settings/CrashHandler.h"
 #include "Settings/Logging.h"
+#include "Settings/SessionMonitor.h"
 #include "UI/MainComponent.h"
 
 class NeuralChainApplication final : public JUCEApplication
@@ -12,13 +14,26 @@ public:
 
     void initialise (const String&) override
     {
+        // Before the new log file exists, so the previous session's log is still the newest one.
+        const auto previous = SessionMonitor::begin();
+
         Logging::start();
+        CrashHandler::install (AppSettings::get().getCrashDir().getFullPathName().toStdString(),
+                               Logging::currentLogFile().getFullPathName().toStdString(),
+                               String (JUCE_APPLICATION_VERSION_STRING).toStdString());
+
+        Logger::writeToLog ("Started. " + SystemStats::getOperatingSystemName() + ", " + SystemStats::getCpuModel());
+        if (previous.isNotEmpty())
+            Logger::writeToLog ("Previous session: " + previous);
+
         mainWindow = std::make_unique<MainWindow> (getApplicationName());
     }
 
     void shutdown() override
     {
         mainWindow = nullptr;
+        Logger::writeToLog ("Clean shutdown.");
+        SessionMonitor::end();
         AppSettings::shutdown();
         Logging::stop();
     }

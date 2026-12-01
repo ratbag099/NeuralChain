@@ -12,16 +12,56 @@ PluginScanner::~PluginScanner()
     stopThread (10000);
 }
 
+//==============================================================================
+bool PluginScanner::isNeuralDSP (const PluginDescription& d)
+{
+    return d.manufacturerName.containsIgnoreCase ("Neural DSP")
+        || d.manufacturerName.containsIgnoreCase ("NeuralDSP");
+}
+
+bool PluginScanner::looksLikeNeuralDSPPath (const String& path)
+{
+    return path.containsIgnoreCase ("Neural DSP") || path.containsIgnoreCase ("NeuralDSP");
+}
+
+String PluginScanner::categoryOf (const PluginDescription& d)
+{
+    if (d.isInstrument)
+        return "Instrument";
+
+    auto hint = d.name + " " + d.category;
+    if (hint.containsWholeWordIgnoreCase ("amp") || hint.containsWholeWordIgnoreCase ("cab")
+        || hint.containsWholeWordIgnoreCase ("cabinet") || hint.containsWholeWordIgnoreCase ("amplifier"))
+        return "Amp/Cab";
+
+    return "Effect";
+}
+
+//==============================================================================
 void PluginScanner::loadCache()
 {
     if (auto xml = parseXML (AppSettings::get().getPluginCacheFile()))
         knownList.recreateFromXml (*xml);
+
+    loadIgnored();
+
+    if (AppSettings::get().isNeuralDspOnly())
+        pruneNonNeural();
 }
 
 void PluginScanner::saveCache() const
 {
     if (auto xml = knownList.createXml())
         AppSettings::get().getPluginCacheFile().replaceWithText (xml->toString());
+
+    saveIgnored();
+}
+
+void PluginScanner::pruneNonNeural()
+{
+    for (auto& d : knownList.getTypes())
+        if (! isNeuralDSP (d))
+            knownList.removeType (d);
 }
 
 String PluginScanner::getCurrentPluginName() const
@@ -30,6 +70,65 @@ String PluginScanner::getCurrentPluginName() const
     return currentName;
 }
 
+//==============================================================================
+// Ignore list: plugins that were loaded once, turned out not to be Neural DSP, and have not changed since.
+
+String PluginScanner::ignoreKey (const File& f)
+{
+    return f.getFullPathName();
+}
+
+void PluginScanner::loadIgnored()
+{
+    const ScopedLock sl (ignoredLock);
+    ignored.clear();
+
+    StringArray lines;
+    lines.addLines (AppSettings::get().getIgnoredPluginsFile().loadFileAsString());
+
+    for (auto& line : lines)
+    {
+        const int sep = line.lastIndexOfChar ('|');
+        if (sep > 0)
+            ignored[line.substring (0, sep)] = line.substring (sep + 1).getLargeIntValue();
+    }
+}
+
+void PluginScanner::saveIgnored() const
+{
+    StringArray lines;
+    {
+        const ScopedLock sl (ignoredLock);
+        for (auto& [path, time] : ignored)
+            lines.add (path + "|" + String (time));
+    }
+
+    AppSettings::get().getIgnoredPluginsFile().replaceWithText (lines.joinIntoString ("\n"));
+}
+
+bool PluginScanner::isIgnored (const File& f) const
+{
+    const ScopedLock sl (ignoredLock);
+    auto it = ignored.find (ignoreKey (f));
+    return it != ignored.end() && it->second == f.getLastModificationTime().toMilliseconds();
+}
+
+void PluginScanner::addIgnored (const File& f)
+{
+    const ScopedLock sl (ignoredLock);
+    ignored[ignoreKey (f)] = f.getLastModificationTime().toMilliseconds();
+}
+
+void PluginScanner::clearIgnored()
+{
+    {
+        const ScopedLock sl (ignoredLock);
+        ignored.clear();
+    }
+    AppSettings::get().getIgnoredPluginsFile().deleteFile();
+}
+
+//==============================================================================
 FileSearchPath PluginScanner::buildSearchPath() const
 {
     FileSearchPath path;
@@ -71,22 +170,57 @@ FileSearchPath PluginScanner::buildSearchPath() const
     return path;
 }
 
-bool PluginScanner::isNeuralDSP (const PluginDescription& d)
+//==============================================================================
+/** Tries to learn a plugin's vendor without loading it. */
+PluginScanner::VendorHint PluginScanner::vendorHint (const String& pluginPath)
 {
-    return d.manufacturerName.containsIgnoreCase ("Neural DSP");
+    if (looksLikeNeuralDSPPath (pluginPath))
+        return VendorHint::yes;
+
+    const File f (pluginPath);
+    if (! f.isDirectory())
+        return VendorHint::unknown;   // single-file .vst3
+
+    const auto info = f.getChildFile ("Contents").getChildFile ("moduleinfo.json");
+    if (! info.existsAsFile())
+        return VendorHint::unknown;
+
+    const auto json = JSON::parse (info);
+    String vendor = json["Factory Info"]["Vendor"].toString();
+
+    if (vendor.isEmpty())
+        if (auto* classes = json["Classes"].getArray())
+            for (auto& c : *classes)
+                if (c["Vendor"].toString().isNotEmpty())
+                {
+                    vendor = c["Vendor"].toString();
+                    break;
+                }
+
+    if (vendor.isEmpty())
+        return VendorHint::unknown;
+
+    return (vendor.containsIgnoreCase ("Neural DSP") || vendor.containsIgnoreCase ("NeuralDSP"))
+               ? VendorHint::yes : VendorHint::no;
 }
 
-String PluginScanner::categoryOf (const PluginDescription& d)
+void PluginScanner::applyDeadMansFile()
 {
-    if (d.isInstrument)
-        return "Instrument";
+    const auto f = AppSettings::get().getDeadMansFile();
+    if (! f.existsAsFile())
+        return;
 
-    auto hint = d.name + " " + d.category;
-    if (hint.containsWholeWordIgnoreCase ("amp") || hint.containsWholeWordIgnoreCase ("cab")
-        || hint.containsWholeWordIgnoreCase ("cabinet") || hint.containsWholeWordIgnoreCase ("amplifier"))
-        return "Amp/Cab";
+    StringArray lines;
+    lines.addLines (f.loadFileAsString());
+    lines.removeEmptyStrings();
 
-    return "Effect";
+    for (auto& l : lines)
+    {
+        knownList.addToBlacklist (l);
+        Logger::writeToLog ("Blacklisted (it crashed the previous scan): " + l);
+    }
+
+    f.deleteFile();
 }
 
 void PluginScanner::startScan (bool forceFullRescan)
@@ -98,9 +232,11 @@ void PluginScanner::startScan (bool forceFullRescan)
     {
         knownList.clear();
         knownList.clearBlacklistedFiles();
+        clearIgnored();
         AppSettings::get().getDeadMansFile().deleteFile();
     }
 
+    neuralOnly = AppSettings::get().isNeuralDspOnly();
     progress = 0.0f;
     finishedFlag = false;
     startThread();
@@ -110,31 +246,82 @@ void PluginScanner::run()
 {
     const auto searchPath = buildSearchPath();
     const auto deadMans = AppSettings::get().getDeadMansFile();
+    const bool onlyNeural = neuralOnly.load();
     const int numFormats = formatManager.getNumFormats();
 
-    Logger::writeToLog ("Plugin scan started. Search path: " + searchPath.toString());
+    Logger::writeToLog (String ("Plugin scan started (") + (onlyNeural ? "Neural DSP only" : "all vendors")
+                        + "). Search path: " + searchPath.toString());
+
+    applyDeadMansFile();
+
+    int loadedCount = 0, skippedByVendor = 0;
 
     for (int f = 0; f < numFormats && ! threadShouldExit(); ++f)
     {
         auto* format = formatManager.getFormat (f);
+        const auto files = format->searchPathsForPlugins (searchPath, true, true);
 
-        // dontRescanIfAlreadyInList = true: files already in the list are only re-scanned
-        // when their modification time changed.
-        PluginDirectoryScanner scanner (knownList, *format, searchPath, true, deadMans, false);
-
-        String name;
-        while (! threadShouldExit() && scanner.scanNextFile (true, name))
+        for (int i = 0; i < files.size() && ! threadShouldExit(); ++i)
         {
-            progress = ((float) f + scanner.getProgress()) / (float) numFormats;
+            progress = ((float) f + (float) i / (float) jmax (1, files.size())) / (float) numFormats;
+            const auto& path = files[i];
+            const File file (path);
+
+            if (knownList.getBlacklistedFiles().contains (path))
+                continue;
+
+            if (onlyNeural)
+            {
+                if (isIgnored (file))
+                    continue;
+
+                if (vendorHint (path) == VendorHint::no)
+                {
+                    ++skippedByVendor;
+                    continue;
+                }
+            }
+
+            if (knownList.isListingUpToDate (path, *format))
+                continue;   // already known and unchanged
+
             {
                 const ScopedLock sl (nameLock);
-                currentName = name;
+                currentName = file.getFileNameWithoutExtension();
             }
             triggerAsyncUpdate();
-        }
 
-        for (auto& failed : scanner.getFailedFiles())
-            Logger::writeToLog ("Plugin skipped (failed to load during scan): " + failed);
+            // Dead man's pedal: if loading this plugin kills the process, the next scan blacklists it.
+            deadMans.replaceWithText (path);
+
+            OwnedArray<PluginDescription> found;
+            const bool ok = knownList.scanAndAddFile (path, true, found, *format);
+
+            deadMans.deleteFile();
+            ++loadedCount;
+
+            if (! ok || found.isEmpty())
+            {
+                Logger::writeToLog ("Plugin skipped (failed to load during scan): " + path);
+                continue;
+            }
+
+            if (onlyNeural)
+            {
+                bool anyNeural = false;
+
+                for (auto* d : found)
+                {
+                    if (isNeuralDSP (*d))
+                        anyNeural = true;
+                    else
+                        knownList.removeType (*d);
+                }
+
+                if (! anyNeural)
+                    addIgnored (file);   // never load this file again unless it changes
+            }
+        }
     }
 
     // Drop plugins whose files have been uninstalled
@@ -147,7 +334,9 @@ void PluginScanner::run()
     for (auto& blacklisted : knownList.getBlacklistedFiles())
         Logger::writeToLog ("Blacklisted (crashed a previous scan): " + blacklisted);
 
-    Logger::writeToLog ("Plugin scan finished. " + String (knownList.getNumTypes()) + " plugins known.");
+    Logger::writeToLog ("Plugin scan finished. " + String (knownList.getNumTypes()) + " plugins known, "
+                        + String (loadedCount) + " loaded this scan, "
+                        + String (skippedByVendor) + " skipped by vendor.");
 
     progress = 1.0f;
     finishedFlag = true;

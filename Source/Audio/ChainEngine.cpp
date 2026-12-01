@@ -1,4 +1,5 @@
 #include "Audio/ChainEngine.h"
+#include "Settings/CrashHandler.h"
 
 using UpdateKind = AudioProcessorGraph::UpdateKind;
 
@@ -36,6 +37,15 @@ SlotProcessor* ChainEngine::getSlot (int index) const
         return nullptr;
 
     return dynamic_cast<SlotProcessor*> (slotNodes[(size_t) index]->getProcessor());
+}
+
+int ChainEngine::indexOfSlot (const SlotProcessor* s) const
+{
+    for (int i = 0; i < getNumSlots(); ++i)
+        if (getSlot (i) == s)
+            return i;
+
+    return -1;
 }
 
 double ChainEngine::getSampleRate() const
@@ -154,6 +164,18 @@ void ChainEngine::instantiateSlot (SlotSpec spec, int insertIndex, std::function
                 instance->setStateInformation (spec.state.getData(), (int) spec.state.getSize());
 
             proc = std::make_unique<SlotProcessor> (spec.desc, std::move (instance), String(), MemoryBlock());
+
+            if (spec.hasKnobs)
+                proc->restoreCardParams (spec.knobs);
+            else
+                proc->autoPickCardParams();
+
+            // Some plugins install their own process-wide crash filter while loading: take it back.
+            if (CrashHandler::reassert())
+                Logger::writeToLog (spec.desc.name + " replaced the crash filter while loading - restored ours");
+
+            Logger::writeToLog ("Loaded plugin: " + spec.desc.name + " (" + spec.desc.manufacturerName + ") "
+                                + spec.desc.fileOrIdentifier);
         }
         else
         {
@@ -163,6 +185,7 @@ void ChainEngine::instantiateSlot (SlotSpec spec, int insertIndex, std::function
 
             notify (spec.desc.name + ": " + text);
             proc = std::make_unique<SlotProcessor> (spec.desc, nullptr, text, spec.state);
+            proc->setPendingKnobs (spec.knobs);
         }
 
         proc->setBypassed (spec.bypass);
@@ -261,6 +284,14 @@ std::optional<ChainEngine::SlotSpec> ChainEngine::parseSlot (const XmlElement& e
     spec.inDb = (float) e.getDoubleAttribute ("inGainDb", 0.0);
     spec.outDb = (float) e.getDoubleAttribute ("outGainDb", 0.0);
     spec.state.fromBase64Encoding (e.getStringAttribute ("state"));
+
+    if (auto* knobs = e.getChildByName ("Knobs"))
+    {
+        spec.hasKnobs = true;
+        for (auto* k : knobs->getChildWithTagNameIterator ("Knob"))
+            spec.knobs.emplace_back (k->getIntAttribute ("index", -1), k->getStringAttribute ("name"));
+    }
+
     return spec;
 }
 

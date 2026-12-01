@@ -2,7 +2,7 @@
 #include "Common.h"
 #include "Plugins/PluginScanner.h"
 
-/** Lists every known plugin (Neural DSP first), with vendor / category / text filters and a Rescan button. */
+/** Lists the known plugins (Neural DSP only by default) with category / text filters and a Rescan button. */
 class PluginBrowser final : public Component,
                             private TableListBoxModel,
                             private ChangeListener
@@ -30,7 +30,6 @@ private:
     void changeListenerCallback (ChangeBroadcaster*) override;
 
     void refresh();
-    void rebuildFilterBoxes();
     void addSelected();
     void updateScanUi();
 
@@ -38,7 +37,8 @@ private:
     PluginScanner& scanner;
 
     TextEditor searchBox;
-    ComboBox vendorBox, categoryBox;
+    ComboBox categoryBox;
+    ToggleButton neuralOnlyButton { "Neural DSP only" };
     TextButton rescanButton { "Rescan" }, addButton { "Add to chain" };
     TableListBox table { "plugins", this };
     Label summaryLabel;
@@ -46,7 +46,6 @@ private:
     ProgressBar progressBar { progressValue };
 
     std::vector<PluginDescription> rows;
-    bool rebuildingBoxes = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginBrowser)
 };

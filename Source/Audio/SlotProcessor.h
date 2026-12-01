@@ -28,6 +28,23 @@ public:
     /** Smoothed fraction of the audio-callback budget used by this plugin (0..1+). */
     float getCpuLoad() const        { return cpuLoad.load(); }
 
+    /** Output peak (linear) since the last call; resets it. */
+    float takeOutputPeak (int channel) { return outPeaks[(size_t) jlimit (0, 1, channel)].exchange (0.0f); }
+
+    //==========================================================================
+    // Knobs shown on this slot's card in the chain view. Message thread only.
+    using KnobRef = std::pair<int, String>;   // parameter index + name (the name guards against reordered parameters)
+    static constexpr int maxCardParams = 12;
+
+    const std::vector<int>& getCardParams() const noexcept     { return cardParams; }
+    void setCardParams (std::vector<int> indices);
+    /** Applies a saved selection; entries that no longer match the plugin are re-found by name or dropped. */
+    void restoreCardParams (const std::vector<KnobRef>& saved);
+    /** Picks the most useful-looking parameters (gain, bass, mid, treble, presence, master ...). */
+    void autoPickCardParams();
+    /** Placeholders keep the saved selection so re-saving the chain does not lose it. */
+    void setPendingKnobs (std::vector<KnobRef> k)              { pendingKnobs = std::move (k); }
+
     /** Serialises description, bypass, gains and plugin state. Message thread only. */
     std::unique_ptr<XmlElement> createXml() const;
 
@@ -55,6 +72,9 @@ private:
     std::unique_ptr<AudioPluginInstance> inner;
     String error;
     MemoryBlock pendingState;   // kept for placeholders
+    std::vector<KnobRef> pendingKnobs;
+    std::vector<int> cardParams;
+    std::array<std::atomic<float>, 2> outPeaks {};
 
     std::atomic<bool> bypassed { false };
     std::atomic<float> inGainDb { 0.0f }, outGainDb { 0.0f };

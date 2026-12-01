@@ -1,9 +1,9 @@
 #include "UI/ParameterPanel.h"
+#include "UI/ParamText.h"
+#include "UI/Theme.h"
 
 //==============================================================================
-class ParameterPanel::ParamRow final : public Component,
-                                       private AudioProcessorParameter::Listener,
-                                       private AsyncUpdater
+class ParameterPanel::ParamRow final : public Component
 {
 public:
     explicit ParamRow (AudioProcessorParameter& p) : param (p), paramName (p.getName (64))
@@ -33,17 +33,25 @@ public:
         valueLabel.setMinimumHorizontalScale (0.7f);
         addAndMakeVisible (valueLabel);
 
-        param.addListener (this);
         updateText();
     }
 
-    ~ParamRow() override
-    {
-        cancelPendingUpdate();
-        param.removeListener (this);
-    }
-
     const String& getParamName() const     { return paramName; }
+
+    /** Polled from the panel's timer. We deliberately do not use AudioProcessorParameter::Listener: plugins call it
+        from the audio thread, and posting UI messages from there causes dropouts. */
+    void refresh()
+    {
+        if (slider.isMouseButtonDown())
+            return;
+
+        const double v = (double) param.getValue();
+        if (v != slider.getValue())
+        {
+            slider.setValue (v, dontSendNotification);
+            updateText();
+        }
+    }
 
     void resized() override
     {
@@ -54,27 +62,9 @@ public:
     }
 
 private:
-    // May be called from any thread
-    void parameterValueChanged (int, float) override        { triggerAsyncUpdate(); }
-    void parameterGestureChanged (int, bool) override {}
-
-    void handleAsyncUpdate() override
-    {
-        if (! slider.isMouseButtonDown())
-            slider.setValue (param.getValue(), dontSendNotification);
-
-        updateText();
-    }
-
     void updateText()
     {
-        auto text = param.getText ((float) slider.getValue(), 32);
-        const auto unit = param.getLabel();
-
-        if (unit.isNotEmpty() && ! text.endsWithIgnoreCase (unit))
-            text << " " << unit;
-
-        valueLabel.setText (text, dontSendNotification);
+        valueLabel.setText (ParamText::format (param, (float) slider.getValue()), dontSendNotification);
     }
 
     AudioProcessorParameter& param;
@@ -142,6 +132,14 @@ public:
             items[(size_t) headerIndex].visible = anyVisible;
 
         layoutRows (getWidth());
+    }
+
+    /** Refreshes only the rows that are currently scrolled into view. */
+    void refreshVisible (Rectangle<int> viewArea)
+    {
+        for (auto& it : items)
+            if (! it.isHeader && it.visible && it.row->getBounds().intersects (viewArea))
+                it.row->refresh();
     }
 
     void layoutRows (int width)
@@ -315,11 +313,19 @@ ParameterPanel::ParameterPanel()
 
 ParameterPanel::~ParameterPanel()
 {
+    stopTimer();
     viewport.setViewedComponent (nullptr, false);
+}
+
+void ParameterPanel::timerCallback()
+{
+    if (content != nullptr && isShowing())
+        content->refreshVisible (viewport.getViewArea());
 }
 
 void ParameterPanel::setSlot (SlotProcessor* newSlot)
 {
+    stopTimer();
     viewport.setViewedComponent (nullptr, false);
     content.reset();
     slot = newSlot;
@@ -348,6 +354,7 @@ void ParameterPanel::setSlot (SlotProcessor* newSlot)
     content->build (Content::collectGroups (*slot->getInner()));
     viewport.setViewedComponent (content.get(), false);
     resized();
+    startTimerHz (12);
 }
 
 void ParameterPanel::resized()
