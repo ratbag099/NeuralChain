@@ -14,7 +14,7 @@ public:
     // The plugin-scan worker is a second copy of this exe, so it must be allowed to run next to the main one.
     bool moreThanOneInstanceAllowed() override
     {
-        return JUCEApplicationBase::getCommandLineParameters().contains (ScanWorker::flag);
+        return ScanWorker::isWorkerCommandLine (JUCEApplicationBase::getCommandLineParameters());
     }
 
     void initialise (const String& commandLine) override
@@ -72,13 +72,13 @@ public:
             setUsingNativeTitleBar (true);
             setContentOwned (new MainComponent(), true);
             setResizable (true, true);
-            setResizeLimits (1000, 600, 4000, 3000);
+            setResizeLimits (600, 400, 8000, 6000);
 
             const auto state = AppSettings::get().getWindowState();
             if (state.isNotEmpty())
                 restoreWindowStateFromString (state);
             else
-                centreWithSize (1500, 900);
+                centreWithSize (1200, 800);
 
             setVisible (true);
         }

@@ -1,19 +1,26 @@
 #pragma once
 #include "Common.h"
 
-/** Out-of-process plugin scanning.
+/** Out-of-process plugin work. NeuralChain starts a copy of itself as
 
-    NeuralChain starts a copy of itself as   NeuralChain.exe --scan-plugin <plugin file> <result xml>
-    That copy loads the single plugin file on its own main thread (VST3 plugins expect that), writes the plugin
-    descriptions to the xml file and exits. If the plugin crashes, hangs or calls abort(), only the worker dies:
-    the main app notices the exit code / timeout, blacklists the file and carries on. */
+        NeuralChain.exe --scan-plugin    <plugin file> <result xml>   reads the plugin descriptions
+        NeuralChain.exe --profile-plugin <plugin file> <result xml>   creates the plugin and records its state model
+                                                                       and host parameters (builds the module catalog)
+
+    The copy works on its own main thread (VST3 plugins expect that). If the plugin crashes, hangs or calls
+    abort(), only the worker dies; the main app sees the exit code / timeout and carries on. */
 namespace ScanWorker
 {
     inline constexpr const char* flag = "--scan-plugin";
+    inline constexpr const char* profileFlag = "--profile-plugin";
+    inline constexpr int profileVersion = 1;
 
     bool isWorkerCommandLine (const String& commandLine);
 
-    /** Entry point of the worker process. Returns the process exit code:
-        0 = ok (xml written), 1 = the file contains no loadable plugin, 2 = bad arguments. */
+    /** Entry point of the worker process. Exit code: 0 = ok (xml written), 1 = nothing loadable in that file,
+        2 = bad arguments, 3 = could not write the result. */
     int run (const String& commandLine);
+
+    /** Human readable meaning of a worker exit code (for the "skipped plugins" list and the log). */
+    String describeExitCode (uint32 code);
 }

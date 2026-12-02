@@ -1,17 +1,14 @@
 #pragma once
 #include "Common.h"
 
-/** Finds installed VST3 plugins on a background thread.
+/** Finds installed VST3 plugins on a background thread, then "profiles" the Neural DSP ones (records how each one
+    is divided into pre FX / amp / cab / EQ / post FX) so the module catalog can be built.
 
-    By default (setting "Neural DSP only") only Neural DSP plugins end up in the list, and other vendors'
-    plugins are never loaded when we can tell their vendor beforehand:
-      1. the file path contains "Neural DSP"              -> scan it
-      2. the bundle has Contents/moduleinfo.json (VST3 3.7+) -> its Vendor decides, no load needed
-      3. otherwise the plugin is loaded once; if the vendor is not Neural DSP it is remembered in an
-         "ignored" list (path + modification time) and never loaded again until the file changes.
-
-    Crash protection: before each plugin is loaded its path is written to a "dead man's pedal" file. If the
-    process dies during the load, the next scan blacklists that file and carries on. */
+    - "Neural DSP only" (default): other vendors' plugins are never loaded when their vendor can be told in advance
+      (folder name or Contents/moduleinfo.json); otherwise they are loaded once and remembered in an ignore list.
+    - Every plugin is loaded in a separate worker process (see ScanWorker). If it crashes or hangs, only the worker
+      dies: the file is skipped with the reason recorded, and the scan carries on.
+    - The cache is saved after every plugin, so a scan that is interrupted does not have to start over. */
 class PluginScanner : private Thread,
                       private AsyncUpdater
 {
@@ -22,18 +19,22 @@ public:
     void loadCache();
     void saveCache() const;
 
-    /** forceFullRescan = clear the cache, the ignore list and the crash blacklist first. */
+    /** forceFullRescan = clear the cache, the ignore list, the skipped list and the profiles first. */
     void startScan (bool forceFullRescan);
     bool isScanning() const                 { return isThreadRunning(); }
     float getProgress() const noexcept      { return progress.load(); }
-    String getCurrentPluginName() const;
+    String getStatusText() const;           // "Scanning: X" / "Analysing: X"
 
-    /** Message thread, scanner idle. Drops every non-Neural DSP plugin from the list. */
+    struct SkippedPlugin { String path, reason; };
+    std::vector<SkippedPlugin> getSkipped() const;
+    /** Message thread, scanner idle: forget the skipped files and scan them again. */
+    void retrySkipped();
+
     void pruneNonNeural();
-    /** Message thread, scanner idle. Forget which files were ignored (used when "Neural DSP only" is switched off). */
     void clearIgnored();
 
     FileSearchPath buildSearchPath() const;
+    File getProfileFileFor (const String& pluginFileOrIdentifier) const;
 
     static bool isNeuralDSP (const PluginDescription&);
     static bool looksLikeNeuralDSPPath (const String& path);
@@ -47,20 +48,27 @@ private:
     enum class VendorHint { yes, no, unknown };
     enum class ScanResult { ok, failed, crashed };
 
-    /** Loads one plugin file in a separate worker process (see ScanWorker). Scanner thread only. */
-    ScanResult scanInChildProcess (const String& pluginPath, OwnedArray<PluginDescription>& found);
-
     void run() override;
     void handleAsyncUpdate() override;
 
+    ScanResult scanInChildProcess (const String& pluginPath, OwnedArray<PluginDescription>& found);
+    /** Runs a worker; returns its exit code, or -1 if it could not start / the scan is being stopped. */
+    int runWorker (const char* mode, const String& pluginPath, const File& resultFile, int timeoutMs, bool& timedOut);
+    void profilePlugins();
+    bool isProfileUpToDate (const String& pluginPath) const;
+
     static VendorHint vendorHint (const String& pluginPath);
-    static String ignoreKey (const File&);
 
     void loadIgnored();
     void saveIgnored() const;
     bool isIgnored (const File&) const;
     void addIgnored (const File&);
-    void applyDeadMansFile();
+
+    void loadSkipped();
+    void saveSkipped() const;
+    void addSkipped (const String& path, const String& reason);
+    void resetLegacyBlacklist();
+    void setStatus (const String&);
 
     AudioPluginFormatManager& formatManager;
     KnownPluginList& knownList;
@@ -68,11 +76,14 @@ private:
     std::atomic<float> progress { 0.0f };
     std::atomic<bool> finishedFlag { false };
     std::atomic<bool> neuralOnly { true };
-    CriticalSection nameLock;
-    String currentName;
+    CriticalSection statusLock;
+    String statusText;
 
     mutable CriticalSection ignoredLock;
-    std::map<String, int64> ignored;   // key = full path, value = modification time (ms)
+    std::map<String, int64> ignored;          // full path -> modification time (ms)
+
+    mutable CriticalSection skippedLock;
+    std::map<String, String> skipped;         // full path -> reason
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginScanner)
 };

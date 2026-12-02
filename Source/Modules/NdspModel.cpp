@@ -1,0 +1,358 @@
+#include "Modules/NdspModel.h"
+
+namespace NdspModel
+{
+    namespace
+    {
+        constexpr uint32 juceXmlMagic = 0x21324356;   // "VC2!", AudioProcessor::copyXmlToBinary
+
+        /** Children live inside a <subModels> element; fall back to direct children. */
+        template <typename Fn>
+        void forEachKid (XmlElement& e, Fn&& fn)
+        {
+            if (auto* sub = e.getChildByName ("subModels"))
+            {
+                for (auto* k : sub->getChildIterator())
+                    fn (*k);
+            }
+            else
+            {
+                for (auto* k : e.getChildIterator())
+                    fn (*k);
+            }
+        }
+
+        XmlElement* findKid (XmlElement& e, const String& tag)
+        {
+            XmlElement* found = nullptr;
+            forEachKid (e, [&] (XmlElement& k) { if (found == nullptr && k.hasTagName (tag)) found = &k; });
+            return found;
+        }
+
+        StringArray attributeNames (const XmlElement& e, const String& except1 = {}, const String& except2 = {})
+        {
+            StringArray names;
+            for (int i = 0; i < e.getNumAttributes(); ++i)
+            {
+                const auto n = e.getAttributeName (i);
+                if (n != except1 && n != except2)
+                    names.add (n);
+            }
+            return names;
+        }
+
+        void setBool (XmlElement& e, const String& attr, bool value)
+        {
+            e.setAttribute (attr, value ? "true" : "false");
+        }
+    }
+
+    //==============================================================================
+    std::optional<DecodedState> decode (const MemoryBlock& pluginState)
+    {
+        DecodedState d;
+        d.outer = AudioProcessor::getXmlFromBinary (pluginState.getData(), (int) pluginState.getSize());
+
+        if (d.outer == nullptr || ! d.outer->hasTagName ("VST3PluginState"))
+            return std::nullopt;
+
+        auto* comp = d.outer->getChildByName ("IComponent");
+        if (comp == nullptr || ! d.component.fromBase64Encoding (comp->getAllSubText().trim()))
+            return std::nullopt;
+
+        if (d.component.getSize() < 9)
+            return std::nullopt;
+
+        auto* bytes = static_cast<const uint8*> (d.component.getData());
+        if (ByteOrder::littleEndianInt (bytes) != juceXmlMagic)
+            return std::nullopt;
+
+        d.innerSize = (int) ByteOrder::littleEndianInt (bytes + 4);
+        if (d.innerSize <= 0 || 8 + (size_t) d.innerSize > d.component.getSize())
+            return std::nullopt;
+
+        d.model = parseXML (String::fromUTF8 (reinterpret_cast<const char*> (bytes + 8), d.innerSize));
+
+        if (d.model == nullptr || ! d.model->hasTagName ("appModel") || parametersOf (*d.model) == nullptr)
+            return std::nullopt;
+
+        return d;
+    }
+
+    MemoryBlock encode (const DecodedState& d)
+    {
+        // New inner chunk: [magic][size][xml text] + the original tail (null terminator + JUCE private data)
+        MemoryBlock inner;
+        AudioProcessor::copyXmlToBinary (*d.model, inner);   // ends with a 0 byte that the original tail also has
+
+        MemoryBlock comp;
+        comp.append (inner.getData(), inner.getSize() - 1);
+
+        const auto tailStart = (size_t) (8 + d.innerSize);
+        comp.append (static_cast<const char*> (d.component.getData()) + tailStart, d.component.getSize() - tailStart);
+
+        XmlElement outer (*d.outer);
+        if (auto* c = outer.getChildByName ("IComponent"))
+        {
+            c->deleteAllTextElements();
+            c->addTextElement (comp.toBase64Encoding());
+        }
+
+        MemoryBlock result;
+        AudioProcessor::copyXmlToBinary (outer, result);
+        return result;
+    }
+
+    //==============================================================================
+    std::optional<ModuleRole> classifySection (const String& tag)
+    {
+        const auto t = tag.toLowerCase();
+
+        // careful: every section tag ends in "Parameters", which contains "meter"
+        if (t.startsWith ("tuner") || t.startsWith ("metronome") || t.startsWith ("volume")
+            || t.startsWith ("midi") || t.startsWith ("meters") || t.startsWith ("preset"))
+            return std::nullopt;
+
+        if (t.contains ("postfx") || t == "fxparameters")                     return ModuleRole::post;
+        if (t.contains ("prefx") || t.contains ("pedal") || t.contains ("wahcomp") || t.contains ("stomp"))
+            return ModuleRole::pre;
+        if (t.contains ("cab"))                                               return ModuleRole::cab;
+        if (t.contains ("eq"))                                                return ModuleRole::eq;
+        if (t.contains ("amp"))                                               return ModuleRole::amp;   // ampParameters, preampParameters
+        return std::nullopt;
+    }
+
+    XmlElement* parametersOf (XmlElement& appModel)
+    {
+        return findKid (appModel, "parameters");
+    }
+
+    XmlElement* sectionOf (XmlElement& appModel, const String& sectionTag)
+    {
+        auto* p = parametersOf (appModel);
+        return p != nullptr ? findKid (*p, sectionTag) : nullptr;
+    }
+
+    XmlElement* childOf (XmlElement& appModel, const String& sectionTag, const String& childTag)
+    {
+        auto* s = sectionOf (appModel, sectionTag);
+        return s != nullptr ? findKid (*s, childTag) : nullptr;
+    }
+
+    const Section* Info::findSection (const String& tag) const
+    {
+        for (auto& s : sections)
+            if (s.tag == tag)
+                return &s;
+        return nullptr;
+    }
+
+    Info analyse (const XmlElement& appModelIn)
+    {
+        Info info;
+        auto& appModel = const_cast<XmlElement&> (appModelIn);   // read only
+        auto* params = parametersOf (appModel);
+
+        if (params == nullptr)
+            return info;
+
+        forEachKid (*params, [&] (XmlElement& s)
+        {
+            if (! s.hasAttribute ("sectionActive"))
+                return;
+
+            Section sec;
+            sec.tag = s.getTagName();
+            sec.role = classifySection (sec.tag);
+            sec.attrs = attributeNames (s, "sectionActive");
+
+            forEachKid (s, [&] (XmlElement& c)
+            {
+                Child child;
+                child.tag = c.getTagName();
+
+                if (c.hasAttribute (child.tag + "Active"))
+                    child.activeAttr = child.tag + "Active";
+
+                child.attrs = attributeNames (c, child.activeAttr);
+
+                if (sec.role && ModuleTypes::isPedal (*sec.role))
+                {
+                    if (child.activeAttr.isEmpty())
+                        return;   // not a switchable effect
+
+                    child.type = ModuleTypes::canonicalEffectType (child.tag);
+                }
+
+                sec.children.push_back (std::move (child));
+            });
+
+            info.sections.push_back (std::move (sec));
+        });
+
+        for (auto& s : info.sections)
+            if (s.role.has_value())
+                info.supported = true;
+
+        return info;
+    }
+
+    //==============================================================================
+    bool isolate (XmlElement& appModel, const ModuleSpec& spec, bool moduleOn, int transposeSemitones)
+    {
+        auto* params = parametersOf (appModel);
+        if (params == nullptr)
+            return false;
+
+        if (params->hasAttribute ("gateActive"))     setBool (*params, "gateActive", false);
+        if (params->hasAttribute ("doublerActive"))  setBool (*params, "doublerActive", false);
+        if (params->hasAttribute ("transpose"))      params->setAttribute ("transpose", transposeSemitones);
+
+        bool found = false;
+
+        forEachKid (*params, [&] (XmlElement& s)
+        {
+            if (! s.hasAttribute ("sectionActive") || ! classifySection (s.getTagName()).has_value())
+                return;
+
+            if (s.getTagName() != spec.sectionTag)
+            {
+                setBool (s, "sectionActive", false);
+                return;
+            }
+
+            if (ModuleTypes::isCore (spec.role))
+            {
+                setBool (s, "sectionActive", moduleOn);
+                found = true;
+                return;
+            }
+
+            setBool (s, "sectionActive", true);
+
+            forEachKid (s, [&] (XmlElement& c)
+            {
+                const auto active = c.getTagName() + "Active";
+                if (! c.hasAttribute (active))
+                    return;
+
+                const bool isModule = c.getTagName() == spec.effectTag;
+                setBool (c, active, isModule && moduleOn);
+                found = found || isModule;
+            });
+        });
+
+        return found;
+    }
+
+    bool isModuleOn (XmlElement& appModel, const ModuleSpec& spec)
+    {
+        auto* s = sectionOf (appModel, spec.sectionTag);
+        if (s == nullptr)
+            return false;
+
+        if (ModuleTypes::isCore (spec.role))
+            return s->getStringAttribute ("sectionActive") == "true";
+
+        auto* c = findKid (*s, spec.effectTag);
+        return c != nullptr && c->getStringAttribute (spec.effectTag + "Active") == "true";
+    }
+
+    void setModuleOn (XmlElement& appModel, const ModuleSpec& spec, bool on)
+    {
+        auto* s = sectionOf (appModel, spec.sectionTag);
+        if (s == nullptr)
+            return;
+
+        if (ModuleTypes::isCore (spec.role))
+        {
+            setBool (*s, "sectionActive", on);
+            return;
+        }
+
+        if (auto* c = findKid (*s, spec.effectTag))
+            setBool (*c, spec.effectTag + "Active", on);
+    }
+
+    StringArray ampVariants (XmlElement& appModel)
+    {
+        StringArray tags;
+        auto* params = parametersOf (appModel);
+        if (params == nullptr)
+            return tags;
+
+        forEachKid (*params, [&] (XmlElement& s)
+        {
+            if (tags.isEmpty() && classifySection (s.getTagName()) == ModuleRole::amp)
+                forEachKid (s, [&] (XmlElement& c) { tags.add (c.getTagName()); });
+        });
+
+        std::stable_sort (tags.begin(), tags.end(), [] (const String& a, const String& b)
+                          { return ModuleTypes::ampVariantRank (a) < ModuleTypes::ampVariantRank (b); });
+        return tags;
+    }
+
+    int selectedAmp (const XmlElement& appModel)
+    {
+        return appModel.getIntAttribute ("selectedAmp", 0);
+    }
+
+    String activeEqVariant (XmlElement& appModel, const String& eqSectionTag)
+    {
+        auto* s = sectionOf (appModel, eqSectionTag);
+        if (s == nullptr)
+            return {};
+
+        StringArray eqs;
+        forEachKid (*s, [&] (XmlElement& c) { eqs.add (c.getTagName()); });
+
+        if (eqs.size() <= 1)
+            return eqs[0];
+
+        const auto amps = ampVariants (appModel);
+        const auto amp = amps[selectedAmp (appModel)];
+        const auto prefix = amp.endsWithIgnoreCase ("Amp") ? amp.dropLastCharacters (3) : amp;
+
+        for (auto& e : eqs)
+            if (prefix.isNotEmpty() && e.startsWithIgnoreCase (prefix))
+                return e;
+
+        return eqs[0];
+    }
+
+    int cabCount (XmlElement& appModel, const String& cabSectionTag)
+    {
+        auto* s = sectionOf (appModel, cabSectionTag);
+        if (s == nullptr)
+            return 1;
+
+        int maxIndex = -1;
+        for (int i = 0; i < s->getNumAttributes(); ++i)
+        {
+            const auto n = s->getAttributeName (i);
+            if (n.startsWith ("leftCab") && n.endsWith ("MicType"))
+            {
+                const auto num = n.fromFirstOccurrenceOf ("leftCab", false, false).upToFirstOccurrenceOf ("MicType", false, false);
+                if (num.containsOnly ("0123456789") && num.isNotEmpty())
+                    maxIndex = jmax (maxIndex, num.getIntValue());
+            }
+        }
+
+        return jmax (1, maxIndex + 1);
+    }
+
+    bool isBooleanValue (const String& v)
+    {
+        return v == "true" || v == "false";
+    }
+
+    String variantTitle (const String& variantTag)
+    {
+        auto t = variantTag;
+        if (t.length() > 3 && t.endsWithIgnoreCase ("Amp"))
+            t = t.dropLastCharacters (3);
+        else if (t.length() > 2 && t.endsWith ("EQ"))
+            t = t.dropLastCharacters (2);
+        return ModuleTypes::humanise (t);
+    }
+}

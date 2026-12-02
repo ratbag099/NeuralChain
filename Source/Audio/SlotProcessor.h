@@ -1,23 +1,80 @@
 #pragma once
 #include "Common.h"
+#include "Modules/ModuleControls.h"
+#include "Modules/ModuleTypes.h"
+#include "Modules/ParamBinding.h"
 
-/** One slot of the chain. Wraps a hosted plugin and adds input/output gain, bypass and CPU metering.
-    If the plugin could not be loaded (missing file, failed load, license problem) the slot stays in the
-    chain as a pass-through placeholder: it keeps the plugin's description and saved state, so saving the
-    chain again does not lose them. */
+/** One module of the chain: a hosted plugin instance in which only this module's section/pedal is active.
+    Adds input/output gain, CPU and output metering.
+
+    If the plugin could not be loaded the slot stays as a pass-through placeholder that keeps the saved state,
+    so nothing is lost when the chain is saved again. All non-audio methods are for the message thread. */
 class SlotProcessor final : public AudioProcessor
 {
 public:
-    SlotProcessor (const PluginDescription& d,
+    SlotProcessor (const ModuleSpec& spec,
                    std::unique_ptr<AudioPluginInstance> pluginInstance,
                    const String& errorText,
                    MemoryBlock savedState);
 
+    const ModuleSpec& getSpec() const noexcept              { return spec; }
     AudioPluginInstance* getInner() const noexcept          { return inner.get(); }
-    const PluginDescription& getDescription() const noexcept { return desc; }
+    const PluginDescription& getDescription() const noexcept { return spec.plugin; }
     bool isPlaceholder() const noexcept                     { return inner == nullptr; }
     const String& getErrorText() const noexcept             { return error; }
 
+    //==============================================================================
+    // Module state (from the plugin's internal model)
+    XmlElement* getModel() const noexcept                   { return model.get(); }
+    void refreshModel();                                    // re-read after the plugin's own window changed things
+
+    bool isModuleOn() const noexcept                        { return moduleOn; }
+    void setModuleOn (bool);                                // footswitch / power switch
+
+    std::vector<ModuleControls::Control> getControls() const;
+
+    struct ControlValue { float normalised = 0.0f; String text; bool editable = false; };
+    ControlValue getControlValue (const ModuleControls::Control&) const;
+    /** Text for a value the user is dialling in (before it has been applied). */
+    String getControlText (const ModuleControls::Control&, float normalised) const;
+    /** Continuous changes are sent to the plugin immediately when the control is bound to a host parameter,
+        otherwise only when 'isFinal' is true (the change then goes through the plugin state). */
+    void setControlValue (const ModuleControls::Control&, float normalised, bool isFinal);
+
+    /** Applies many values at once: host parameters directly, everything else in ONE state edit (scene changes). */
+    void setControlValues (const std::vector<std::pair<ModuleControls::Control, float>>&);
+
+    /** Stable key of a control inside this module ("leadAmp/leadAmpGain"), used by scenes and MIDI mappings. */
+    static String keyOf (const ModuleControls::Control& c)  { return c.childTag + "/" + c.attr; }
+    /** Finds a control by key - also controls of amp channels that are not selected right now. */
+    std::optional<ModuleControls::Control> findControl (const String& key) const;
+
+    /** Scene / stomp on-off. Fast path: pedals with a host "Active" parameter switch inside the plugin (trails
+        ring out naturally); everything else is bypassed in the host with a short crossfade (no state reload). */
+    void setEngaged (bool);
+    bool isEngaged() const;
+    void beginGesture (const ModuleControls::Control&);
+    void endGesture (const ModuleControls::Control&);
+
+    /** Amp module: amp variants ("cleanAmp" ...), EQ module: the same list chooses which EQ curve is used. */
+    StringArray getVariants() const;
+    int getSelectedVariant() const;
+    void selectVariant (int index);
+
+    int getCabCount() const;
+    int getSelectedCab() const;
+    void selectCab (int index);
+
+    int getAppliedTranspose() const noexcept                { return appliedTranspose; }
+    void setTranspose (int semitones);
+
+    /** Re-applies the isolation (everything else off). */
+    void reisolate();
+    /** For a freshly created module: turns it on/off, transpose 0, every other section off. */
+    void isolateModule (bool on)                            { moduleOn = on; appliedTranspose = 0; reisolate(); }
+
+    //==============================================================================
+    // Gains, bypass and metering
     void setBypassed (bool b)       { bypassed = b; }
     bool isBypassed() const         { return bypassed.load(); }
     void setInputGainDb (float db)  { inGainDb = db; }
@@ -25,31 +82,13 @@ public:
     float getInputGainDb() const    { return inGainDb.load(); }
     float getOutputGainDb() const   { return outGainDb.load(); }
 
-    /** Smoothed fraction of the audio-callback budget used by this plugin (0..1+). */
     float getCpuLoad() const        { return cpuLoad.load(); }
-
-    /** Output peak (linear) since the last call; resets it. */
     float takeOutputPeak (int channel) { return outPeaks[(size_t) jlimit (0, 1, channel)].exchange (0.0f); }
 
-    //==========================================================================
-    // Knobs shown on this slot's card in the chain view. Message thread only.
-    using KnobRef = std::pair<int, String>;   // parameter index + name (the name guards against reordered parameters)
-    static constexpr int maxCardParams = 12;
-
-    const std::vector<int>& getCardParams() const noexcept     { return cardParams; }
-    void setCardParams (std::vector<int> indices);
-    /** Applies a saved selection; entries that no longer match the plugin are re-found by name or dropped. */
-    void restoreCardParams (const std::vector<KnobRef>& saved);
-    /** Picks the most useful-looking parameters (gain, bass, mid, treble, presence, master ...). */
-    void autoPickCardParams();
-    /** Placeholders keep the saved selection so re-saving the chain does not lose it. */
-    void setPendingKnobs (std::vector<KnobRef> k)              { pendingKnobs = std::move (k); }
-
-    /** Serialises description, bypass, gains and plugin state. Message thread only. */
     std::unique_ptr<XmlElement> createXml() const;
 
-    // AudioProcessor
-    const String getName() const override                  { return desc.name; }
+    //==============================================================================
+    const String getName() const override                  { return spec.plugin.name + " / " + spec.title(); }
     void prepareToPlay (double sampleRate, int blockSize) override;
     void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& l) const override;
@@ -68,18 +107,27 @@ public:
     void setStateInformation (const void*, int) override {}
 
 private:
-    PluginDescription desc;
+    /** Reads the plugin state, lets 'edit' change the model, writes it back. */
+    bool editModel (const std::function<void (XmlElement&)>& edit);
+    AudioProcessorParameter* bound (const String& attr) const;
+    XmlElement* nodeFor (const ModuleControls::Control&) const;
+
+    ModuleSpec spec;
     std::unique_ptr<AudioPluginInstance> inner;
     String error;
-    MemoryBlock pendingState;   // kept for placeholders
-    std::vector<KnobRef> pendingKnobs;
-    std::vector<int> cardParams;
-    std::array<std::atomic<float>, 2> outPeaks {};
+    MemoryBlock pendingState;     // kept for placeholders
+    std::unique_ptr<ParamBinding> binding;
+    std::unique_ptr<XmlElement> model;
+    bool moduleOn = true;
+    int appliedTranspose = 0;
 
     std::atomic<bool> bypassed { false };
     std::atomic<float> inGainDb { 0.0f }, outGainDb { 0.0f };
     std::atomic<float> cpuLoad { 0.0f };
+    std::array<std::atomic<float>, 2> outPeaks {};
     float lastIn = 1.0f, lastOut = 1.0f;
+    float bypassMix = 0.0f;           // 0 = processed, 1 = dry (crossfaded per block)
+    AudioBuffer<float> dry;
 
     AudioBuffer<float> scratch;
     int innerChannels = 2;

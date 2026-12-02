@@ -1,7 +1,55 @@
 #include "Audio/ChainEngine.h"
+#include "Audio/Tempo.h"
 #include "Settings/CrashHandler.h"
 
 using UpdateKind = AudioProcessorGraph::UpdateKind;
+
+namespace
+{
+    String reuseKey (const ModuleSpec& s)
+    {
+        return s.plugin.fileOrIdentifier + "|" + ModuleTypes::roleName (s.role) + "|" + s.sectionTag + "|" + s.effectTag;
+    }
+
+    /** Checks one row of a (possibly hypothetical) layout against the rules. */
+    String validateRow (const std::vector<std::pair<const ModuleSpec*, int>>& row)
+    {
+        int ampCol = -1, cabCol = -1, eqCol = -1;
+        int amps = 0, cabs = 0, eqs = 0;
+
+        for (auto& [spec, col] : row)
+        {
+            if (spec->role == ModuleRole::amp) { ++amps; ampCol = col; }
+            if (spec->role == ModuleRole::cab) { ++cabs; cabCol = col; }
+            if (spec->role == ModuleRole::eq)  { ++eqs;  eqCol = col; }
+        }
+
+        if (amps > 1) return "Only one amp per row";
+        if (cabs > 1) return "Only one cab per row";
+        if (eqs > 1)  return "Only one EQ per row";
+        if (ampCol >= 0 && cabCol >= 0 && cabCol < ampCol) return "The cab goes after the amp";
+        if (ampCol >= 0 && eqCol >= 0 && eqCol < ampCol)   return "The EQ goes after the amp";
+        if (cabCol >= 0 && eqCol >= 0 && eqCol < cabCol)   return "The EQ goes after the cab";
+
+        for (size_t i = 0; i < row.size(); ++i)
+        {
+            auto& [spec, col] = row[i];
+
+            if (ampCol >= 0 && spec->role == ModuleRole::pre && col > ampCol)
+                return "Pre-FX pedals go before the amp";
+            if (ampCol >= 0 && spec->role == ModuleRole::post && col < ampCol)
+                return "Post-FX pedals go after the amp";
+
+            if (ModuleTypes::isPedal (spec->role))
+                for (size_t j = i + 1; j < row.size(); ++j)
+                    if (row[j].first->role == spec->role && row[j].first->effectType == spec->effectType)
+                        return "Only one " + ModuleTypes::effectTypeTitle (spec->effectType).toLowerCase()
+                               + " per " + ModuleTypes::roleTitle (spec->role) + " section";
+        }
+
+        return {};
+    }
+}
 
 ChainEngine::ChainEngine (AudioPluginFormatManager& fm, AudioDeviceManager& dm)
     : formatManager (fm), deviceManager (dm)
@@ -9,13 +57,31 @@ ChainEngine::ChainEngine (AudioPluginFormatManager& fm, AudioDeviceManager& dm)
     ioInNode  = graph.addNode (std::make_unique<AudioProcessorGraph::AudioGraphIOProcessor> (AudioProcessorGraph::AudioGraphIOProcessor::audioInputNode));
     ioOutNode = graph.addNode (std::make_unique<AudioProcessorGraph::AudioGraphIOProcessor> (AudioProcessorGraph::AudioGraphIOProcessor::audioOutputNode));
 
-    auto in = std::make_unique<StageProcessor> (StageProcessor::Kind::input);
-    auto master = std::make_unique<StageProcessor> (StageProcessor::Kind::master);
-    inputProc = in.get();
-    masterProc = master.get();
-    inputNode = graph.addNode (std::move (in));
-    masterNode = graph.addNode (std::move (master));
+    auto addStage = [this] (StageProcessor::Kind kind, StageProcessor*& ptr) -> Node::Ptr
+    {
+        auto p = std::make_unique<StageProcessor> (kind);
+        ptr = p.get();
+        return graph.addNode (std::move (p));
+    };
 
+    for (int p = 0; p < numPaths; ++p)
+    {
+        inputNodes[(size_t) p] = addStage (StageProcessor::Kind::input, inputs[(size_t) p]);
+        pathOutNodes[(size_t) p] = addStage (StageProcessor::Kind::gain, pathOut[(size_t) p]);
+        for (int b = 0; b < 2; ++b)
+        {
+            laneGainNodes[(size_t) p][(size_t) b] = addStage (StageProcessor::Kind::gain, laneGain[(size_t) p][(size_t) b]);
+            laneGain[(size_t) p][(size_t) b]->setGainDb (-3.0f);
+        }
+    }
+
+    masterNode = addStage (StageProcessor::Kind::master, masterProc);
+
+    inputs[0]->setFeedsTuner (true);
+    inputs[1]->setInputMode (StageProcessor::right);   // INPUT 2 = second input of the interface
+    inputs[1]->setGateEnabled (false);                 // the one gate belongs to the guitar on INPUT 1
+
+    resetScenes();
     rebuildConnections();
 
     player.setProcessor (&graph);
@@ -27,49 +93,132 @@ ChainEngine::~ChainEngine()
     ++generation;
     deviceManager.removeAudioCallback (&player);
     player.setProcessor (nullptr);
-    slotNodes.clear();
+    blocks.clear();
+    reusePool.clear();
     graph.clear();
 }
 
-SlotProcessor* ChainEngine::getSlot (int index) const
+//==============================================================================
+ChainEngine::Block* ChainEngine::find (const SlotProcessor* p)
 {
-    if (! isPositiveAndBelow (index, (int) slotNodes.size()))
-        return nullptr;
-
-    return dynamic_cast<SlotProcessor*> (slotNodes[(size_t) index]->getProcessor());
+    for (auto& b : blocks)
+        if (b.proc == p)
+            return &b;
+    return nullptr;
 }
 
-int ChainEngine::indexOfSlot (const SlotProcessor* s) const
+const ChainEngine::Block* ChainEngine::find (const SlotProcessor* p) const
 {
-    for (int i = 0; i < getNumSlots(); ++i)
-        if (getSlot (i) == s)
-            return i;
+    for (auto& b : blocks)
+        if (b.proc == p)
+            return &b;
+    return nullptr;
+}
 
+const ChainEngine::Block* ChainEngine::blockAt (CellPos pos) const
+{
+    for (auto& b : blocks)
+        if (b.pos == pos)
+            return &b;
+    return nullptr;
+}
+
+SlotProcessor* ChainEngine::getAt (CellPos pos) const
+{
+    auto* b = blockAt (pos);
+    return b != nullptr ? b->proc : nullptr;
+}
+
+std::optional<CellPos> ChainEngine::positionOf (const SlotProcessor* p) const
+{
+    if (auto* b = find (p))
+        return b->pos;
+    return std::nullopt;
+}
+
+int ChainEngine::idOf (const SlotProcessor* p) const
+{
+    auto* b = find (p);
+    return b != nullptr ? b->id : -1;
+}
+
+SlotProcessor* ChainEngine::byId (int id) const
+{
+    if (id <= 0)
+        return nullptr;
+
+    for (auto& b : blocks)
+        if (b.id == id)
+            return b.proc;
+    return nullptr;
+}
+
+std::vector<SlotProcessor*> ChainEngine::getAllInOrder() const
+{
+    std::vector<SlotProcessor*> out;
+    for (int p = 0; p < numPaths; ++p)
+        for (int r = 0; r < numRows; ++r)
+            for (int c = 0; c < numCols; ++c)
+                if (auto* s = getAt ({ p, r, c }))
+                    out.push_back (s);
+    return out;
+}
+
+ChainEngine::Lane ChainEngine::getLane (int path) const
+{
+    Lane lane;
+    for (auto& b : blocks)
+        if (b.pos.path == path && b.pos.row == 1)
+        {
+            lane.from = lane.active ? jmin (lane.from, b.pos.col) : b.pos.col;
+            lane.to   = lane.active ? jmax (lane.to, b.pos.col) : b.pos.col;
+            lane.active = true;
+        }
+    return lane;
+}
+
+int ChainEngine::ampColumn (int path, int row, const SlotProcessor* ignore) const
+{
+    for (auto& b : blocks)
+        if (b.pos.path == path && b.pos.row == row && b.proc != ignore && b.proc->getSpec().role == ModuleRole::amp)
+            return b.pos.col;
     return -1;
 }
 
-double ChainEngine::getSampleRate() const
+void ChainEngine::setPath2Enabled (bool on)
 {
-    if (auto* dev = deviceManager.getCurrentAudioDevice())
-        return dev->getCurrentSampleRate();
-    return 48000.0;
+    if (on == path2Enabled)
+        return;
+
+    if (! on)
+    {
+        std::vector<SlotProcessor*> gone;
+        for (auto& b : blocks)
+            if (b.pos.path == 1)
+                gone.push_back (b.proc);
+        for (auto* p : gone)
+            removeModule (p);
+    }
+
+    path2Enabled = on;
+    markDirty();
+    structureChanged();
 }
 
 int ChainEngine::getTotalLatencySamples() const
 {
     int total = 0;
-    for (int i = 0; i < getNumSlots(); ++i)
-        if (auto* s = getSlot (i))
-            total += s->getLatencySamples();
+    for (auto& b : blocks)
+        if (b.pos.path == 0 && b.pos.row == 0)
+            total += b.proc->getLatencySamples();
     return total;
 }
 
 float ChainEngine::getTotalPluginCpu() const
 {
     float total = 0.0f;
-    for (int i = 0; i < getNumSlots(); ++i)
-        if (auto* s = getSlot (i))
-            total += s->getCpuLoad();
+    for (auto& b : blocks)
+        total += b.proc->getCpuLoad();
     return total;
 }
 
@@ -80,51 +229,201 @@ void ChainEngine::notify (const String& message)
         onMessage (message);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Graph wiring
+//==============================================================================
+// Rules
+
+SlotProcessor* ChainEngine::wouldReplace (const ModuleSpec& spec, CellPos pos) const
+{
+    for (auto& b : blocks)
+    {
+        if (b.pos.path != pos.path || b.pos.row != pos.row || b.pos == pos)
+            continue;
+
+        const auto& s = b.proc->getSpec();
+        if (ModuleTypes::isCore (spec.role) && s.role == spec.role)
+            return b.proc;
+        if (ModuleTypes::isPedal (spec.role) && s.role == spec.role && s.effectType == spec.effectType)
+            return b.proc;
+    }
+    return nullptr;
+}
+
+String ChainEngine::canPlace (const ModuleSpec& spec, CellPos pos, const SlotProcessor* replacing) const
+{
+    if (! isPositiveAndBelow (pos.col, numCols) || ! isPositiveAndBelow (pos.row, numRows) || ! isPathEnabled (pos.path))
+        return "No such slot";
+
+    auto* replaced = wouldReplace (spec, pos);
+    std::vector<std::pair<const ModuleSpec*, int>> row;
+
+    for (auto& b : blocks)
+        if (b.pos.path == pos.path && b.pos.row == pos.row && b.pos != pos && b.proc != replaced && b.proc != replacing)
+            row.push_back ({ &b.proc->getSpec(), b.pos.col });
+
+    row.push_back ({ &spec, pos.col });
+    return validateRow (row);
+}
+
+int ChainEngine::suggestColumn (const ModuleSpec& spec, int path, int row) const
+{
+    for (int c = 0; c < numCols; ++c)
+        if (getAt ({ path, row, c }) == nullptr && canPlace (spec, { path, row, c }).isEmpty())
+            return c;
+    return -1;
+}
+
+//==============================================================================
+// Graph
 
 void ChainEngine::rebuildConnections()
 {
     for (auto& c : graph.getConnections())
         graph.removeConnection (c, UpdateKind::async);
 
-    std::vector<Node::Ptr> order;
-    order.push_back (ioInNode);
-    order.push_back (inputNode);
-    for (auto& s : slotNodes)
-        order.push_back (s);
-    order.push_back (masterNode);
-    order.push_back (ioOutNode);
+    auto connect = [this] (const std::vector<Node::Ptr>& from, Node::Ptr to)
+    {
+        for (auto& f : from)
+            for (int ch = 0; ch < 2; ++ch)
+                graph.addConnection ({ { f->nodeID, ch }, { to->nodeID, ch } }, UpdateKind::async);
+    };
 
-    for (size_t i = 0; i + 1 < order.size(); ++i)
-        for (int ch = 0; ch < 2; ++ch)
-            graph.addConnection ({ { order[i]->nodeID, ch }, { order[i + 1]->nodeID, ch } }, UpdateKind::async);
+    connect ({ ioInNode }, inputNodes[0]);
+    connect ({ ioInNode }, inputNodes[1]);
+
+    for (int p = 0; p < numPaths; ++p)
+    {
+        if (! isPathEnabled (p))
+            continue;
+
+        const auto lane = getLane (p);
+        std::vector<Node::Ptr> prev { inputNodes[(size_t) p] };
+
+        for (int col = 0; col < numCols; ++col)
+        {
+            if (lane.active && col == lane.from)
+            {
+                for (int branch = 0; branch < 2; ++branch)
+                {
+                    auto chain = prev;
+                    for (int c = lane.from; c <= lane.to; ++c)
+                        if (auto* b = blockAt ({ p, branch, c }))
+                        {
+                            connect (chain, b->node);
+                            chain = { b->node };
+                        }
+                    connect (chain, laneGainNodes[(size_t) p][(size_t) branch]);
+                }
+
+                prev = { laneGainNodes[(size_t) p][0], laneGainNodes[(size_t) p][1] };
+                col = lane.to;
+                continue;
+            }
+
+            if (auto* b = blockAt ({ p, 0, col }))
+            {
+                connect (prev, b->node);
+                prev = { b->node };
+            }
+        }
+
+        connect (prev, pathOutNodes[(size_t) p]);
+        connect ({ pathOutNodes[(size_t) p] }, masterNode);
+    }
+
+    connect ({ masterNode }, ioOutNode);
 }
 
-void ChainEngine::insertSlot (std::unique_ptr<SlotProcessor> proc, int index)
+void ChainEngine::applyGlobals()
 {
-    if (index < 0 || index > (int) slotNodes.size())
-        index = (int) slotNodes.size();
+    // Transpose: applied once, by the first block(s) the guitar reaches on INPUT 1 - both branches if the lane
+    // starts before any main-row block.
+    std::vector<SlotProcessor*> entries;
+    const auto lane = getLane (0);
 
-    auto node = graph.addNode (std::move (proc), {}, UpdateKind::async);
-    slotNodes.insert (slotNodes.begin() + index, node);
-    lastInsertedIndex = index;
+    for (int c = 0; c < numCols && entries.empty(); ++c)
+    {
+        if (lane.active && c == lane.from)
+        {
+            for (int r = 0; r < 2; ++r)
+                for (int cc = lane.from; cc <= lane.to; ++cc)
+                    if (auto* s = getAt ({ 0, r, cc }); s != nullptr && ! s->isPlaceholder())
+                    {
+                        entries.push_back (s);
+                        break;
+                    }
+            break;
+        }
 
+        if (auto* s = getAt ({ 0, 0, c }); s != nullptr && ! s->isPlaceholder())
+            entries.push_back (s);
+    }
+
+    for (auto& b : blocks)
+        b.proc->setTranspose (std::find (entries.begin(), entries.end(), b.proc) != entries.end() ? transpose : 0);
+}
+
+void ChainEngine::structureChanged()
+{
     rebuildConnections();
+    applyGlobals();
     sendChangeMessage();
 }
 
-// ---------------------------------------------------------------------------------------------
-// Plugin creation
-
-bool ChainEngine::looksLikeLicenseProblem (const String& text)
+void ChainEngine::setTranspose (int semitones)
 {
-    return text.containsIgnoreCase ("licen") || text.containsIgnoreCase ("authori")
-        || text.containsIgnoreCase ("activat") || text.containsIgnoreCase ("serial");
+    transpose = jlimit (-24, 24, semitones);
+    applyGlobals();
+    markDirty();
+    sendChangeMessage();
 }
 
-void ChainEngine::createInstance (const PluginDescription& d, CreationCallback cb)
+void ChainEngine::destroyBlock (Block& b)
 {
+    if (b.proc == nullptr)
+        return;
+
+    if (onSlotAboutToBeRemoved)
+        onSlotAboutToBeRemoved (b.proc);
+
+    if (lastAdded == b.proc)
+        lastAdded = nullptr;
+
+    graph.removeNode (b.node->nodeID, UpdateKind::async);
+    b = {};
+}
+
+//==============================================================================
+// Creating blocks
+
+void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)> place)
+{
+    // 1) reuse an instance of the same module from the previous preset
+    for (auto it = reusePool.begin(); it != reusePool.end(); ++it)
+    {
+        if (it->proc->isPlaceholder() || reuseKey (it->proc->getSpec()) != reuseKey (item.spec))
+            continue;
+
+        Block b = *it;
+        reusePool.erase (it);
+
+        auto* proc = b.proc;
+        if (item.state.getSize() > 0)
+            proc->getInner()->setStateInformation (item.state.getData(), (int) item.state.getSize());
+
+        proc->refreshModel();
+        if (proc->getModel() != nullptr)
+            proc->isolateModule (proc->isModuleOn());
+        proc->setBypassed (false);
+        proc->setInputGainDb (item.inDb);
+        proc->setOutputGainDb (item.outDb);
+
+        b.id = item.id;
+        b.pos = item.pos;
+        place (b);
+        return;
+    }
+
+    // 2) create a new instance
     double sr = 48000.0;
     int bs = 512;
 
@@ -134,210 +433,771 @@ void ChainEngine::createInstance (const PluginDescription& d, CreationCallback c
         bs = dev->getCurrentBufferSizeSamples();
     }
 
+    auto adopt = [this, item] (std::unique_ptr<SlotProcessor> proc)
+    {
+        proc->setInputGainDb (item.inDb);
+        proc->setOutputGainDb (item.outDb);
+
+        Block b;
+        b.id = item.id;
+        b.pos = item.pos;
+        b.proc = proc.get();
+        b.node = graph.addNode (std::move (proc), {}, UpdateKind::async);
+        return b;
+    };
+
+    // A saved preset can reference a plugin that has since been uninstalled: keep a placeholder.
+    if (File::isAbsolutePath (item.spec.plugin.fileOrIdentifier) && ! File (item.spec.plugin.fileOrIdentifier).exists())
+    {
+        notify (item.spec.plugin.name + " is not installed - keeping its block as a placeholder");
+        place (adopt (std::make_unique<SlotProcessor> (item.spec, nullptr, "Plugin not found: " + item.spec.plugin.fileOrIdentifier, item.state)));
+        return;
+    }
+
+    ++pendingLoads;
+    sendChangeMessage();
+
+    const int gen = generation;
     WeakReference<ChainEngine> weakThis (this);
 
-    formatManager.createPluginInstanceAsync (d, sr, bs,
-        [weakThis, cb = std::move (cb)] (std::unique_ptr<AudioPluginInstance> instance, const String& err) mutable
-        {
-            if (weakThis != nullptr)
-                cb (std::move (instance), err);
-            // else: the engine is gone; 'instance' is simply destroyed here
-        });
-}
-
-void ChainEngine::instantiateSlot (SlotSpec spec, int insertIndex, std::function<void()> done)
-{
-    const int gen = generation;
-    const auto desc = spec.desc;
-
-    auto finish = [this, gen, spec, insertIndex, done = std::move (done)]
-                  (std::unique_ptr<AudioPluginInstance> instance, const String& err) mutable
+    formatManager.createPluginInstanceAsync (item.spec.plugin, sr, bs,
+        [weakThis, gen, item, adopt, place = std::move (place)]
+        (std::unique_ptr<AudioPluginInstance> instance, const String& err) mutable
     {
-        if (gen != generation)
-            return;   // the chain was cleared / replaced while this plugin was loading
+        auto* self = weakThis.get();
+        if (self == nullptr || gen != self->generation)
+            return;   // engine gone, or another preset was loaded meanwhile
 
+        --self->pendingLoads;
         std::unique_ptr<SlotProcessor> proc;
 
         if (instance != nullptr)
         {
-            if (spec.state.getSize() > 0)
-                instance->setStateInformation (spec.state.getData(), (int) spec.state.getSize());
+            const bool restoring = item.state.getSize() > 0;
+            if (restoring)
+                instance->setStateInformation (item.state.getData(), (int) item.state.getSize());
 
-            proc = std::make_unique<SlotProcessor> (spec.desc, std::move (instance), String(), MemoryBlock());
-
-            if (spec.hasKnobs)
-                proc->restoreCardParams (spec.knobs);
-            else
-                proc->autoPickCardParams();
-
-            // Some plugins install their own process-wide crash filter while loading: take it back.
             if (CrashHandler::reassert())
-                Logger::writeToLog (spec.desc.name + " replaced the crash filter while loading - restored ours");
+                Logger::writeToLog (item.spec.plugin.name + " replaced the crash filter while loading - restored ours");
 
-            Logger::writeToLog ("Loaded plugin: " + spec.desc.name + " (" + spec.desc.manufacturerName + ") "
-                                + spec.desc.fileOrIdentifier);
+            proc = std::make_unique<SlotProcessor> (item.spec, std::move (instance), String(), MemoryBlock());
+
+            if (proc->getModel() == nullptr)
+                self->notify (item.spec.plugin.name + " uses a state format NeuralChain cannot split - the whole plugin runs in this block");
+            else
+                proc->isolateModule (restoring ? proc->isModuleOn() : true);
+
+            Logger::writeToLog ("Loaded module: " + item.spec.title() + " from " + item.spec.plugin.name);
         }
         else
         {
-            String text = err.isNotEmpty() ? err : String ("Plugin could not be loaded");
-            if (looksLikeLicenseProblem (text))
+            auto text = err.isNotEmpty() ? err : String ("Plugin could not be loaded");
+            if (text.containsIgnoreCase ("licen") || text.containsIgnoreCase ("authori") || text.containsIgnoreCase ("activat"))
                 text = "License / authorization problem: " + text;
 
-            notify (spec.desc.name + ": " + text);
-            proc = std::make_unique<SlotProcessor> (spec.desc, nullptr, text, spec.state);
-            proc->setPendingKnobs (spec.knobs);
+            self->notify (item.spec.plugin.name + ": " + text);
+            proc = std::make_unique<SlotProcessor> (item.spec, nullptr, text, item.state);
         }
 
-        proc->setBypassed (spec.bypass);
-        proc->setInputGainDb (spec.inDb);
-        proc->setOutputGainDb (spec.outDb);
-        insertSlot (std::move (proc), insertIndex);
+        place (adopt (std::move (proc)));
+    });
+}
 
-        if (done)
-            done();
-    };
+void ChainEngine::placeBlock (Block b)
+{
+    // whatever sits in the cell goes
+    for (auto it = blocks.begin(); it != blocks.end(); ++it)
+        if (it->pos == b.pos)
+        {
+            forgetBlock (it->id);
+            destroyBlock (*it);
+            blocks.erase (it);
+            break;
+        }
 
-    // A saved chain can reference a plugin that has since been uninstalled: keep a placeholder.
-    if (File::isAbsolutePath (desc.fileOrIdentifier) && ! File (desc.fileOrIdentifier).exists())
+    blocks.push_back (b);
+    lastAdded = b.proc;
+    structureChanged();
+}
+
+void ChainEngine::placeModule (const ModuleSpec& spec, CellPos pos)
+{
+    const auto error = canPlace (spec, pos);
+    if (error.isNotEmpty())
     {
-        finish (nullptr, "Plugin not found: " + desc.fileOrIdentifier);
+        notify (error);
         return;
     }
 
-    createInstance (desc, std::move (finish));
+    // "one of each": the block this one replaces hands over its stomp switch
+    int inheritStomp = -1;
+    if (auto* old = getAt (pos))
+        inheritStomp = stompIndexOf (old);
+
+    if (auto* other = wouldReplace (spec, pos))
+    {
+        if (inheritStomp < 0)
+            inheritStomp = stompIndexOf (other);
+        removeModule (other);
+    }
+
+    LoadItem item;
+    item.spec = spec;
+    item.pos = pos;
+    item.id = nextId++;
+
+    const int gen = generation;
+    createModule (item, [this, gen, inheritStomp] (Block b)
+    {
+        if (gen != generation)
+            return;
+
+        const bool isPedal = ModuleTypes::isPedal (b.proc->getSpec().role);
+        placeBlock (b);
+
+        int sw = inheritStomp;
+        if (sw < 0 && isPedal)
+            for (int i = 0; i < numStomps; ++i)
+                if (getStomp (i) == nullptr) { sw = i; break; }
+
+        if (sw >= 0)
+            stomps[(size_t) sw] = b.id;
+
+        rememberEngagedStates();
+        markDirty();
+        sendChangeMessage();
+    });
 }
 
-void ChainEngine::addPlugin (const PluginDescription& d, int insertIndex)
+void ChainEngine::forgetBlock (int id)
 {
-    SlotSpec spec;
-    spec.desc = d;
-    instantiateSlot (std::move (spec), insertIndex, {});
+    for (auto& s : scenes)
+    {
+        s.engaged.erase (id);
+        for (auto it = s.values.begin(); it != s.values.end();)
+            it = it->first.first == id ? s.values.erase (it) : std::next (it);
+    }
+
+    for (auto it = baseValues.begin(); it != baseValues.end();)
+        it = it->first.first == id ? baseValues.erase (it) : std::next (it);
+
+    for (auto& s : stomps)
+        if (s == id)
+            s = 0;
+
+    exprMaps.erase (std::remove_if (exprMaps.begin(), exprMaps.end(), [id] (auto& m) { return m.blockId == id; }), exprMaps.end());
 }
 
-// ---------------------------------------------------------------------------------------------
-// Editing
-
-void ChainEngine::removeSlot (int index)
+void ChainEngine::removeModule (SlotProcessor* p)
 {
-    if (! isPositiveAndBelow (index, (int) slotNodes.size()))
-        return;
-
-    if (onSlotAboutToBeRemoved)
-        onSlotAboutToBeRemoved (getSlot (index));
-
-    graph.removeNode (slotNodes[(size_t) index]->nodeID, UpdateKind::async);
-    slotNodes.erase (slotNodes.begin() + index);
-
-    rebuildConnections();
-    sendChangeMessage();
+    for (auto it = blocks.begin(); it != blocks.end(); ++it)
+        if (it->proc == p)
+        {
+            forgetBlock (it->id);
+            destroyBlock (*it);
+            blocks.erase (it);
+            markDirty();
+            structureChanged();
+            return;
+        }
 }
 
-void ChainEngine::moveSlot (int from, int to)
+String ChainEngine::moveModule (SlotProcessor* p, CellPos to)
 {
-    const int n = (int) slotNodes.size();
-    if (from == to || ! isPositiveAndBelow (from, n) || ! isPositiveAndBelow (to, n))
-        return;
+    auto* moving = find (p);
+    if (moving == nullptr || moving->pos == to || ! isPathEnabled (to.path))
+        return {};
 
-    auto node = slotNodes[(size_t) from];
-    slotNodes.erase (slotNodes.begin() + from);
-    slotNodes.insert (slotNodes.begin() + to, node);
-    lastInsertedIndex = to;
+    const CellPos from = moving->pos;
+    auto* other = const_cast<Block*> (blockAt (to));
 
-    rebuildConnections();
-    sendChangeMessage();
-}
+    // check every affected row in the layout after the move / swap
+    auto rowAfter = [&] (int path, int row)
+    {
+        std::vector<std::pair<const ModuleSpec*, int>> r;
+        for (auto& b : blocks)
+        {
+            CellPos pos = b.pos;
+            if (&b == moving)                     pos = to;
+            else if (other != nullptr && &b == other) pos = from;
 
-void ChainEngine::duplicateSlot (int index)
-{
-    auto* s = getSlot (index);
-    if (s == nullptr)
-        return;
+            if (pos.path == path && pos.row == row)
+                r.push_back ({ &b.proc->getSpec(), pos.col });
+        }
+        return validateRow (r);
+    };
 
-    if (auto xml = s->createXml())
-        if (auto spec = parseSlot (*xml))
-            instantiateSlot (*spec, index + 1, {});
+    auto error = rowAfter (to.path, to.row);
+    if (error.isEmpty() && (from.path != to.path || from.row != to.row))
+        error = rowAfter (from.path, from.row);
+
+    if (error.isNotEmpty())
+        return error;
+
+    moving->pos = to;
+    if (other != nullptr)
+        other->pos = from;
+
+    markDirty();
+    structureChanged();
+    return {};
 }
 
 void ChainEngine::clearChain()
 {
     ++generation;
-    loading = false;
+    pendingLoads = 0;
 
-    while (! slotNodes.empty())
-        removeSlot ((int) slotNodes.size() - 1);
+    for (auto& b : blocks)
+        destroyBlock (b);
+    blocks.clear();
 
+    for (auto& b : reusePool)
+        destroyBlock (b);
+    reusePool.clear();
+
+    path2Enabled = false;
+    resetScenes();
+    dirty = false;
+    structureChanged();
+}
+
+//==============================================================================
+// Scenes
+
+void ChainEngine::resetScenes()
+{
+    for (int i = 0; i < numScenes; ++i)
+    {
+        scenes[(size_t) i] = {};
+        scenes[(size_t) i].name = "SCENE " + String::charToString ((juce_wchar) ('A' + i));
+    }
+
+    baseValues.clear();
+    currentScene = 0;
+    stomps.fill (0);
+    exprMaps.clear();
+    learn = {};
+}
+
+float ChainEngine::currentValueOf (SlotProcessor* p, const String& key) const
+{
+    if (key == "@variant") return (float) p->getSelectedVariant();
+    if (key == "@cab")     return (float) p->getSelectedCab();
+
+    if (auto c = p->findControl (key))
+        return p->getControlValue (*c).normalised;
+    return 0.0f;
+}
+
+void ChainEngine::storeValue (int blockId, const String& key, float v, float previous)
+{
+    const auto k = std::make_pair (blockId, key);
+
+    if (editScope == EditScope::thisScene)
+    {
+        if (baseValues.find (k) == baseValues.end())
+            baseValues[k] = previous;
+        scenes[(size_t) currentScene].values[k] = v;
+    }
+    else
+    {
+        // the same value everywhere: stop tracking it per scene
+        baseValues.erase (k);
+        for (auto& s : scenes)
+            s.values.erase (k);
+    }
+
+    markDirty();
+}
+
+void ChainEngine::setControl (SlotProcessor* p, const ModuleControls::Control& c, float v, bool isFinal)
+{
+    const int id = idOf (p);
+    if (id < 0)
+        return;
+
+    static std::map<std::pair<int, String>, float> gestureStart;
+    const auto k = std::make_pair (id, SlotProcessor::keyOf (c));
+
+    if (gestureStart.find (k) == gestureStart.end())
+        gestureStart[k] = p->getControlValue (c).normalised;
+
+    p->setControlValue (c, v, isFinal);
+
+    if (isFinal)
+    {
+        storeValue (id, k.second, v, gestureStart[k]);
+        gestureStart.erase (k);
+    }
+}
+
+void ChainEngine::selectVariant (SlotProcessor* p, int index)
+{
+    const int id = idOf (p);
+    if (id < 0 || ! isPositiveAndBelow (index, p->getVariants().size()) || index == p->getSelectedVariant())
+        return;
+
+    const float prev = (float) p->getSelectedVariant();
+    p->selectVariant (index);
+    storeValue (id, "@variant", (float) index, prev);
     sendChangeMessage();
 }
 
-// ---------------------------------------------------------------------------------------------
-// Persistence
-
-std::optional<ChainEngine::SlotSpec> ChainEngine::parseSlot (const XmlElement& e)
+void ChainEngine::selectCab (SlotProcessor* p, int index)
 {
-    SlotSpec spec;
+    const int id = idOf (p);
+    if (id < 0 || ! isPositiveAndBelow (index, p->getCabCount()) || index == p->getSelectedCab())
+        return;
 
-    auto* descXml = e.getChildByName ("PLUGIN");
-    if (descXml == nullptr || ! spec.desc.loadFromXml (*descXml))
-        return std::nullopt;
+    const float prev = (float) p->getSelectedCab();
+    p->selectCab (index);
+    storeValue (id, "@cab", (float) index, prev);
+    sendChangeMessage();
+}
 
-    spec.bypass = e.getBoolAttribute ("bypass", false);
-    spec.inDb = (float) e.getDoubleAttribute ("inGainDb", 0.0);
-    spec.outDb = (float) e.getDoubleAttribute ("outGainDb", 0.0);
-    spec.state.fromBase64Encoding (e.getStringAttribute ("state"));
+void ChainEngine::setEngaged (SlotProcessor* p, bool on)
+{
+    const int id = idOf (p);
+    if (id < 0)
+        return;
 
-    if (auto* knobs = e.getChildByName ("Knobs"))
+    p->setEngaged (on);
+
+    if (editScope == EditScope::thisScene)
+        scenes[(size_t) currentScene].engaged[id] = on;
+    else
+        for (auto& s : scenes)
+            s.engaged[id] = on;
+
+    markDirty();
+    sendChangeMessage();
+}
+
+int ChainEngine::countSceneValues (const SlotProcessor* p) const
+{
+    const int id = idOf (p);
+    int n = 0;
+    for (auto& [k, v] : baseValues)
+        if (k.first == id)
+            ++n;
+    return n;
+}
+
+void ChainEngine::applyScene (int index)
+{
+    auto& scene = scenes[(size_t) index];
+
+    for (auto& b : blocks)
     {
-        spec.hasKnobs = true;
-        for (auto* k : knobs->getChildWithTagNameIterator ("Knob"))
-            spec.knobs.emplace_back (k->getIntAttribute ("index", -1), k->getStringAttribute ("name"));
+        auto it = scene.engaged.find (b.id);
+        if (it != scene.engaged.end() && it->second != b.proc->isEngaged())
+            b.proc->setEngaged (it->second);
     }
 
-    return spec;
+    // per block: channel / cab first (they decide which knobs exist), then all values in one go
+    std::map<int, std::vector<std::pair<String, float>>> perBlock;
+    for (auto& [k, base] : baseValues)
+    {
+        auto it = scene.values.find (k);
+        perBlock[k.first].push_back ({ k.second, it != scene.values.end() ? it->second : base });
+    }
+
+    for (auto& [id, values] : perBlock)
+    {
+        auto* p = byId (id);
+        if (p == nullptr)
+            continue;
+
+        std::vector<std::pair<ModuleControls::Control, float>> batch;
+
+        for (auto& [key, v] : values)
+        {
+            if (key == "@variant" && isPositiveAndBelow (roundToInt (v), p->getVariants().size()))
+                p->selectVariant (roundToInt (v));
+            else if (key == "@cab" && isPositiveAndBelow (roundToInt (v), p->getCabCount()))
+                p->selectCab (roundToInt (v));
+        }
+
+        for (auto& [key, v] : values)
+            if (! key.startsWith ("@"))
+                if (auto c = p->findControl (key))
+                    batch.push_back ({ *c, v });
+
+        p->setControlValues (batch);
+    }
 }
+
+void ChainEngine::selectScene (int index)
+{
+    index = jlimit (0, numScenes - 1, index);
+    currentScene = index;
+    applyScene (index);
+    sendChangeMessage();
+}
+
+void ChainEngine::copyScene (int from, int to)
+{
+    if (from == to)
+        return;
+
+    const auto name = scenes[(size_t) to].name;
+    scenes[(size_t) to] = scenes[(size_t) from];
+    scenes[(size_t) to].name = name;
+
+    if (to == currentScene)
+        applyScene (to);
+
+    markDirty();
+    sendChangeMessage();
+}
+
+//==============================================================================
+// Stomps / expression
+
+void ChainEngine::setStomp (int sw, SlotProcessor* p)
+{
+    if (! isPositiveAndBelow (sw, numStomps))
+        return;
+
+    const int id = idOf (p);
+    for (auto& s : stomps)
+        if (s == id)
+            s = 0;
+
+    stomps[(size_t) sw] = jmax (0, id);
+    markDirty();
+    sendChangeMessage();
+}
+
+int ChainEngine::stompIndexOf (const SlotProcessor* p) const
+{
+    const int id = idOf (p);
+    for (int i = 0; i < numStomps; ++i)
+        if (id > 0 && stomps[(size_t) i] == id)
+            return i;
+    return -1;
+}
+
+void ChainEngine::startMidiLearn (SlotProcessor* p, const String& key)
+{
+    learn = {};
+    learn.blockId = idOf (p);
+    learn.key = key;
+    sendChangeMessage();
+}
+
+void ChainEngine::removeExpressionMap (int index)
+{
+    if (isPositiveAndBelow (index, (int) exprMaps.size()))
+    {
+        exprMaps.erase (exprMaps.begin() + index);
+        markDirty();
+        sendChangeMessage();
+    }
+}
+
+bool ChainEngine::handleExpressionCC (int cc, int value)
+{
+    if (learn.blockId >= 0)
+    {
+        exprMaps.erase (std::remove_if (exprMaps.begin(), exprMaps.end(), [cc] (auto& m) { return m.cc == cc; }), exprMaps.end());
+        learn.cc = cc;
+        exprMaps.push_back (learn);
+
+        String what = "a knob";
+        if (auto* p = byId (learn.blockId))
+            if (auto c = p->findControl (learn.key))
+                what = p->getSpec().title() + " " + c->label;
+
+        notify ("CC " + String (cc) + " now controls " + what);
+        learn = {};
+        markDirty();
+        sendChangeMessage();
+        return true;
+    }
+
+    bool used = false;
+    static std::map<int, uint32> lastStateEdit;
+
+    for (auto& m : exprMaps)
+    {
+        if (m.cc != cc)
+            continue;
+
+        auto* p = byId (m.blockId);
+        auto c = p != nullptr ? p->findControl (m.key) : std::nullopt;
+        if (! c)
+            continue;
+
+        const float v = m.lo + (m.hi - m.lo) * (float) value / 127.0f;
+        const auto now = Time::getMillisecondCounter();
+        const bool final = value == 0 || value == 127 || now - lastStateEdit[m.blockId] > 120;   // state edits are slow
+        if (final)
+            lastStateEdit[m.blockId] = now;
+
+        p->setControlValue (*c, v, final);
+        used = true;
+    }
+
+    return used;
+}
+
+//==============================================================================
+// Files
 
 std::unique_ptr<XmlElement> ChainEngine::createXml() const
 {
     auto xml = std::make_unique<XmlElement> ("NeuralChain");
-    xml->setAttribute ("version", 1);
-    xml->setAttribute ("inputGainDb", (double) inputProc->getGainDb());
-    xml->setAttribute ("inputMode", inputProc->getInputMode());
+    xml->setAttribute ("version", 3);
+    xml->setAttribute ("inputGainDb", (double) inputs[0]->getGainDb());
+    xml->setAttribute ("inputMode", inputs[0]->getInputMode());
+    xml->setAttribute ("input2GainDb", (double) inputs[1]->getGainDb());
     xml->setAttribute ("masterGainDb", (double) masterProc->getGainDb());
+    xml->setAttribute ("gateOn", inputs[0]->isGateEnabled());
+    xml->setAttribute ("gateThresholdDb", (double) inputs[0]->getGateThresholdDb());
+    xml->setAttribute ("transpose", transpose);
+    xml->setAttribute ("bpm", Tempo::get().getBpm());
+    xml->setAttribute ("path2", path2Enabled);
+    xml->setAttribute ("scene", currentScene);
+    xml->setAttribute ("editScope", editScope == EditScope::thisScene ? "scene" : "all");
 
-    for (int i = 0; i < getNumSlots(); ++i)
-        if (auto* s = getSlot (i))
-            xml->addChildElement (s->createXml().release());
+    for (int p = 0; p < numPaths; ++p)
+    {
+        auto* e = xml->createNewChildElement ("Path");
+        e->setAttribute ("index", p);
+        e->setAttribute ("gainDb", (double) pathOut[(size_t) p]->getGainDb());
+        e->setAttribute ("laneA", (double) laneGain[(size_t) p][0]->getGainDb());
+        e->setAttribute ("laneB", (double) laneGain[(size_t) p][1]->getGainDb());
+    }
+
+    for (auto& b : blocks)
+    {
+        auto e = b.proc->createXml();
+        e->setAttribute ("id", b.id);
+        e->setAttribute ("path", b.pos.path);
+        e->setAttribute ("row", b.pos.row);
+        e->setAttribute ("col", b.pos.col);
+        xml->addChildElement (e.release());
+    }
+
+    for (int i = 0; i < numScenes; ++i)
+    {
+        auto& s = scenes[(size_t) i];
+        auto* e = xml->createNewChildElement ("Scene");
+        e->setAttribute ("index", i);
+        e->setAttribute ("name", s.name);
+
+        for (auto& [id, on] : s.engaged)
+        {
+            auto* en = e->createNewChildElement ("Engaged");
+            en->setAttribute ("block", id);
+            en->setAttribute ("on", on);
+        }
+
+        for (auto& [k, v] : s.values)
+        {
+            auto* val = e->createNewChildElement ("Value");
+            val->setAttribute ("block", k.first);
+            val->setAttribute ("key", k.second);
+            val->setAttribute ("v", (double) v);
+        }
+    }
+
+    for (auto& [k, v] : baseValues)
+    {
+        auto* e = xml->createNewChildElement ("Base");
+        e->setAttribute ("block", k.first);
+        e->setAttribute ("key", k.second);
+        e->setAttribute ("v", (double) v);
+    }
+
+    for (int i = 0; i < numStomps; ++i)
+        if (stomps[(size_t) i] > 0)
+        {
+            auto* e = xml->createNewChildElement ("Stomp");
+            e->setAttribute ("switch", i);
+            e->setAttribute ("block", stomps[(size_t) i]);
+        }
+
+    for (auto& m : exprMaps)
+    {
+        auto* e = xml->createNewChildElement ("Expression");
+        e->setAttribute ("cc", m.cc);
+        e->setAttribute ("block", m.blockId);
+        e->setAttribute ("key", m.key);
+        e->setAttribute ("lo", (double) m.lo);
+        e->setAttribute ("hi", (double) m.hi);
+    }
 
     return xml;
 }
 
-void ChainEngine::loadFromXml (const XmlElement& xml)
+String ChainEngine::loadFromXml (const XmlElement& xml)
 {
-    clearChain();
+    const int version = xml.getIntAttribute ("version", 1);
+    if (version < 2)
+        return "This chain was saved by NeuralChain 0.1 (whole-plugin slots) and cannot be opened.";
 
-    inputProc->setGainDb ((float) xml.getDoubleAttribute ("inputGainDb", 0.0));
-    inputProc->setInputMode (xml.getIntAttribute ("inputMode", StageProcessor::stereo));
+    // keep the current instances for reuse instead of destroying them
+    ++generation;
+    pendingLoads = 0;
+
+    for (auto& b : blocks)
+    {
+        if (onSlotAboutToBeRemoved)
+            onSlotAboutToBeRemoved (b.proc);
+        reusePool.push_back (b);
+    }
+    blocks.clear();
+    lastAdded = nullptr;
+    resetScenes();
+
+    inputs[0]->setGainDb ((float) xml.getDoubleAttribute ("inputGainDb", 0.0));
+    inputs[0]->setInputMode (xml.getIntAttribute ("inputMode", StageProcessor::stereo));
+    inputs[1]->setGainDb ((float) xml.getDoubleAttribute ("input2GainDb", 0.0));
+    inputs[0]->setGateEnabled (xml.getBoolAttribute ("gateOn", true));
+    inputs[0]->setGateThresholdDb ((float) xml.getDoubleAttribute ("gateThresholdDb", -60.0));
     masterProc->setGainDb ((float) xml.getDoubleAttribute ("masterGainDb", 0.0));
+    transpose = xml.getIntAttribute ("transpose", 0);
+    path2Enabled = xml.getBoolAttribute ("path2", false);
+    editScope = xml.getStringAttribute ("editScope", "scene") == "all" ? EditScope::allScenes : EditScope::thisScene;
+    if (xml.hasAttribute ("bpm") && ! Tempo::get().isFromMidiClock())
+        Tempo::get().setBpm (xml.getDoubleAttribute ("bpm", 120.0));
 
-    auto job = std::make_shared<LoadJob>();
-    for (auto* e : xml.getChildWithTagNameIterator ("Slot"))
-        if (auto spec = parseSlot (*e))
-            job->specs.push_back (std::move (*spec));
+    for (auto* e : xml.getChildWithTagNameIterator ("Path"))
+    {
+        const int p = e->getIntAttribute ("index");
+        if (isPositiveAndBelow (p, numPaths))
+        {
+            pathOut[(size_t) p]->setGainDb ((float) e->getDoubleAttribute ("gainDb", 0.0));
+            laneGain[(size_t) p][0]->setGainDb ((float) e->getDoubleAttribute ("laneA", -3.0));
+            laneGain[(size_t) p][1]->setGainDb ((float) e->getDoubleAttribute ("laneB", -3.0));
+        }
+    }
 
-    loading = ! job->specs.empty();
+    auto items = std::make_shared<std::vector<LoadItem>>();
+    int col = 0;
+    nextId = 1;
+
+    for (auto* e : xml.getChildWithTagNameIterator ("Module"))
+    {
+        auto spec = ModuleSpec::fromXml (*e);
+        if (! spec)
+            continue;
+
+        LoadItem item;
+        item.spec = *spec;
+        item.state.fromBase64Encoding (e->getStringAttribute ("state"));
+        item.inDb = (float) e->getDoubleAttribute ("inGainDb", 0.0);
+        item.outDb = (float) e->getDoubleAttribute ("outGainDb", 0.0);
+
+        if (version >= 3)
+        {
+            item.id = e->getIntAttribute ("id", nextId);
+            item.pos = { jlimit (0, numPaths - 1, e->getIntAttribute ("path")), jlimit (0, numRows - 1, e->getIntAttribute ("row")),
+                         jlimit (0, numCols - 1, e->getIntAttribute ("col")) };
+        }
+        else
+        {
+            // 0.3 chains: one row in chain order
+            if (col >= numCols)
+            {
+                notify ("This chain has more than " + String (numCols) + " modules - the last ones were left out");
+                break;
+            }
+            item.id = nextId;
+            item.pos = { 0, 0, col++ };
+        }
+
+        nextId = jmax (nextId, item.id + 1);
+        items->push_back (std::move (item));
+    }
+
+    for (auto* e : xml.getChildWithTagNameIterator ("Scene"))
+    {
+        const int i = e->getIntAttribute ("index", -1);
+        if (! isPositiveAndBelow (i, numScenes))
+            continue;
+
+        auto& s = scenes[(size_t) i];
+        s.name = e->getStringAttribute ("name", s.name);
+        for (auto* en : e->getChildWithTagNameIterator ("Engaged"))
+            s.engaged[en->getIntAttribute ("block")] = en->getBoolAttribute ("on", true);
+        for (auto* v : e->getChildWithTagNameIterator ("Value"))
+            s.values[{ v->getIntAttribute ("block"), v->getStringAttribute ("key") }] = (float) v->getDoubleAttribute ("v");
+    }
+
+    for (auto* e : xml.getChildWithTagNameIterator ("Base"))
+        baseValues[{ e->getIntAttribute ("block"), e->getStringAttribute ("key") }] = (float) e->getDoubleAttribute ("v");
+
+    for (auto* e : xml.getChildWithTagNameIterator ("Stomp"))
+        if (isPositiveAndBelow (e->getIntAttribute ("switch", -1), numStomps))
+            stomps[(size_t) e->getIntAttribute ("switch")] = e->getIntAttribute ("block");
+
+    for (auto* e : xml.getChildWithTagNameIterator ("Expression"))
+        exprMaps.push_back ({ e->getIntAttribute ("cc"), e->getIntAttribute ("block"), e->getStringAttribute ("key"),
+                              (float) e->getDoubleAttribute ("lo", 0.0), (float) e->getDoubleAttribute ("hi", 1.0) });
+
+    currentScene = jlimit (0, numScenes - 1, xml.getIntAttribute ("scene", 0));
+
+    // 0.3 chains: pedals go on the stomp switches in chain order
+    if (version < 3)
+    {
+        int sw = 0;
+        for (auto& item : *items)
+            if (ModuleTypes::isPedal (item.spec.role) && sw < numStomps)
+                stomps[(size_t) sw++] = item.id;
+    }
+
     sendChangeMessage();
-    loadNext (job);
+
+    // one after another (plugins are created on the message thread anyway); finishes when all are placed
+    loadNext (items, 0, generation);
+    return {};
 }
 
-// Plugins are created one after another so the saved order is preserved.
-void ChainEngine::loadNext (std::shared_ptr<LoadJob> job)
+void ChainEngine::loadNext (std::shared_ptr<std::vector<LoadItem>> items, size_t index, int gen)
 {
-    if (job->next >= job->specs.size())
+    if (gen != generation)
+        return;
+
+    if (index >= items->size())
     {
-        loading = false;
+        for (auto& b : reusePool)
+            destroyBlock (b);
+        reusePool.clear();
+
+        rememberEngagedStates();
+        applyScene (currentScene);
+        lastAdded = nullptr;
+        structureChanged();
+        dirty = false;
         sendChangeMessage();
         return;
     }
 
-    auto spec = job->specs[job->next++];
-    instantiateSlot (std::move (spec), -1, [this, job] { loadNext (job); });
+    createModule ((*items)[index], [this, items, index, gen] (Block b)
+    {
+        if (gen != generation)
+            return;
+
+        blocks.push_back (b);
+        structureChanged();
+
+        WeakReference<ChainEngine> weak (this);
+        MessageManager::callAsync ([weak, items, index, gen]
+        {
+            if (auto* self = weak.get())
+                self->loadNext (items, index + 1, gen);
+        });
+    });
+}
+
+void ChainEngine::rememberEngagedStates()
+{
+    for (auto& b : blocks)
+        for (auto& s : scenes)
+            if (s.engaged.find (b.id) == s.engaged.end())
+                s.engaged[b.id] = b.proc->isEngaged();
 }

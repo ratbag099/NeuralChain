@@ -19,8 +19,19 @@ public:
     File getSessionLockFile() const;
     File getHeartbeatFile() const;
 
+    File getProfilesDir() const;
+    File getPresetsDir() const;
+
+    // Generic values (MIDI controller setup, current preset ...)
+    var getValue (const String& key, const var& defaultValue);
+    void setValue (const String& key, const var& value);
+    File getSkippedFile() const;
+
     bool isNeuralDspOnly();
     void setNeuralDspOnly (bool);
+
+    int getScannerVersion();
+    void setScannerVersion (int);
 
     // Settings
     StringArray getCustomPluginFolders();

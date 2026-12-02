@@ -1,90 +1,167 @@
 #include "UI/Theme.h"
 
-void NeuralLookAndFeel::setTheme (bool dark)
+void Theme::drawRingKnob (Graphics& g, Rectangle<float> bounds, float pos, Colour arc, bool enabled)
 {
-    if (! dark)
+    const float size = jmin (bounds.getWidth(), bounds.getHeight());
+    const auto centre = bounds.getCentre();
+    const float stroke = jmax (2.5f, size * 0.088f);
+    const float r = size * 0.5f - stroke * 0.5f - 1.0f;
+    const float start = MathConstants<float>::pi * 1.25f, end = MathConstants<float>::pi * 2.75f;
+    const float angle = start + jlimit (0.0f, 1.0f, pos) * (end - start);
+    const PathStrokeType st (stroke, PathStrokeType::curved, PathStrokeType::rounded);
+
+    Path track;
+    track.addCentredArc (centre.x, centre.y, r, r, 0.0f, start, end, true);
+    g.setColour (Theme::track);
+    g.strokePath (track, st);
+
+    if (pos > 0.002f)
     {
-        setColourScheme (getLightColourScheme());
-        return;
+        Path value;
+        value.addCentredArc (centre.x, centre.y, r, r, 0.0f, start, angle, true);
+        g.setColour (enabled ? arc : arc.withAlpha (0.35f));
+        g.strokePath (value, st);
     }
 
-    //                                  window        widget        menu          outline       text          fill          hi-text        hi-fill       menu text
-    setColourScheme (ColourScheme (Theme::bg, Colour (0xff13131a), Colour (0xff0e0e13), Theme::outline, Theme::text,
-                                   Colour (0xff2a2a33), Colours::white, Theme::accent.darker (0.25f), Theme::text));
+    // pointer from near the centre to just inside the ring
+    const float inner = r * 0.2f, outer = r - stroke * 1.4f;
+    const Point<float> dir (std::sin (angle), -std::cos (angle));
+    g.setColour (enabled ? Theme::text : Theme::faint);
+    g.drawLine (Line<float> (centre + dir * inner, centre + dir * outer), jmax (2.0f, stroke * 0.75f));
+}
 
+void NeuralLookAndFeel::setTheme (bool)
+{
+    //                                  window     widget          menu           outline          text
+    setColourScheme (ColourScheme (Theme::bg, Theme::control, Theme::panel, Theme::outline, Theme::text,
+                                   Theme::outline, Colours::white, Theme::accent.darker (0.3f), Theme::text));
+
+    setColour (ResizableWindow::backgroundColourId,    Theme::bg);
     setColour (ListBox::backgroundColourId,            Theme::panel);
     setColour (ListBox::outlineColourId,               Theme::outline);
-    setColour (TextEditor::backgroundColourId,         Colour (0xff0a0a0e));
+    setColour (TextEditor::backgroundColourId,         Theme::control);
     setColour (TextEditor::outlineColourId,            Theme::outline);
-    setColour (TextEditor::focusedOutlineColourId,     Theme::accent.withAlpha (0.7f));
+    setColour (TextEditor::focusedOutlineColourId,     Theme::accent);
     setColour (TextEditor::highlightColourId,          Theme::accent.withAlpha (0.35f));
-    setColour (ComboBox::backgroundColourId,           Colour (0xff0e0e13));
+    setColour (TextEditor::textColourId,               Theme::text);
+    setColour (CaretComponent::caretColourId,          Theme::accent);
+    setColour (ComboBox::backgroundColourId,           Theme::control);
     setColour (ComboBox::outlineColourId,              Theme::outline);
-    setColour (PopupMenu::backgroundColourId,          Colour (0xff0b0b0f));
-    setColour (PopupMenu::highlightedBackgroundColourId, Theme::accent.darker (0.3f));
-    setColour (ScrollBar::thumbColourId,               Colour (0xff2c2c36));
-    setColour (TextButton::buttonColourId,             Colour (0xff17171e));
-    setColour (TextButton::buttonOnColourId,           Theme::accent.darker (0.3f));
+    setColour (ComboBox::textColourId,                 Theme::text);
+    setColour (ComboBox::arrowColourId,                Theme::dim);
+    setColour (PopupMenu::backgroundColourId,          Theme::panel);
+    setColour (PopupMenu::textColourId,                Theme::text);
+    setColour (PopupMenu::highlightedBackgroundColourId, Theme::accent.withAlpha (0.25f));
+    setColour (PopupMenu::highlightedTextColourId,     Colours::white);
+    setColour (ScrollBar::thumbColourId,               Theme::outline);
+    setColour (TextButton::buttonColourId,             Theme::control);
+    setColour (TextButton::buttonOnColourId,           Theme::accent.withAlpha (0.3f));
     setColour (TextButton::textColourOffId,            Theme::text);
-    setColour (Slider::backgroundColourId,             Colour (0xff1b1b22));
-    setColour (Slider::trackColourId,                  Theme::accent.withAlpha (0.85f));
-    setColour (Slider::thumbColourId,                  Theme::accent);
+    setColour (Label::textColourId,                    Theme::text);
+    setColour (Slider::backgroundColourId,             Theme::track);
+    setColour (Slider::trackColourId,                  Theme::accent);
+    setColour (Slider::thumbColourId,                  Theme::text);
     setColour (Slider::rotarySliderFillColourId,       Theme::accent);
-    setColour (Slider::rotarySliderOutlineColourId,    Colour (0xff24242d));
+    setColour (Slider::rotarySliderOutlineColourId,    Theme::track);
     setColour (ToggleButton::tickColourId,             Theme::accent);
-    setColour (TableHeaderComponent::backgroundColourId, Colour (0xff0e0e13));
+    setColour (ToggleButton::textColourId,             Theme::text);
+    setColour (TableHeaderComponent::backgroundColourId, Theme::panel);
     setColour (TableHeaderComponent::textColourId,     Theme::dim);
     setColour (ProgressBar::foregroundColourId,        Theme::accent);
-    setColour (ProgressBar::backgroundColourId,        Colour (0xff15151b));
+    setColour (ProgressBar::backgroundColourId,        Theme::control);
+    setColour (TreeView::backgroundColourId,           Theme::panel);
+    setColour (GroupComponent::outlineColourId,        Theme::outline);
+    setColour (GroupComponent::textColourId,           Theme::dim);
 }
 
 void NeuralLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int width, int height, float sliderPos,
-                                          float startAngle, float endAngle, Slider& slider)
+                                          float, float, Slider& slider)
 {
-    auto bounds = Rectangle<int> (x, y, width, height).toFloat().reduced (3.0f);
-    const float radius = jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
-    const auto centre = bounds.getCentre();
-    const float angle = startAngle + sliderPos * (endAngle - startAngle);
-    const bool enabled = slider.isEnabled();
+    auto bounds = Rectangle<int> (x, y, width, height).toFloat().reduced (1.0f);
+    const auto prop = slider.getProperties()["ringColour"];
+    const Colour arc = prop.isVoid() ? Theme::accent : Colour ((uint32) (int64) prop);
+    Theme::drawRingKnob (g, bounds, sliderPos, arc, slider.isEnabled());
+}
 
-    const float arcWidth = jmax (2.5f, radius * 0.11f);
-    const float arcRadius = radius - arcWidth * 0.5f;
-    const PathStrokeType stroke (arcWidth, PathStrokeType::curved, PathStrokeType::rounded);
+void NeuralLookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int width, int height, float sliderPos,
+                                          float minSliderPos, float maxSliderPos, Slider::SliderStyle style, Slider& slider)
+{
+    const auto area = Rectangle<int> (x, y, width, height).toFloat();
 
-    Path track;
-    track.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f, startAngle, endAngle, true);
-    g.setColour (slider.findColour (Slider::rotarySliderOutlineColourId));
-    g.strokePath (track, stroke);
-
-    if (sliderPos > 0.001f)
+    if (! (bool) slider.getProperties()["eqFader"] || style != Slider::LinearVertical)
     {
-        Path value;
-        value.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f, startAngle, angle, true);
+        // flat horizontal / vertical bar
+        const bool vertical = style == Slider::LinearVertical;
+        auto trackR = vertical ? Rectangle<float> (area.getCentreX() - 3.0f, area.getY(), 6.0f, area.getHeight())
+                               : Rectangle<float> (area.getX(), area.getCentreY() - 3.0f, area.getWidth(), 6.0f);
+        g.setColour (Theme::track);
+        g.fillRoundedRectangle (trackR, 3.0f);
 
-        const auto fill = slider.findColour (Slider::rotarySliderFillColourId);
-        g.setColour (fill.withAlpha (enabled ? 0.22f : 0.08f));
-        g.strokePath (value, PathStrokeType (arcWidth + 3.0f, PathStrokeType::curved, PathStrokeType::rounded));   // soft glow
-        g.setColour (enabled ? fill : fill.withAlpha (0.4f));
-        g.strokePath (value, stroke);
+        g.setColour (Theme::accent);
+        if (vertical)
+            g.fillRoundedRectangle (trackR.withTop (sliderPos), 3.0f);
+        else
+            g.fillRoundedRectangle (trackR.withRight (sliderPos), 3.0f);
+
+        const float d = 22.0f;
+        g.setColour (Theme::text);
+        g.fillEllipse (vertical ? Rectangle<float> (area.getCentreX() - d * 0.5f, sliderPos - d * 0.5f, d, d)
+                                : Rectangle<float> (sliderPos - d * 0.5f, area.getCentreY() - d * 0.5f, d, d));
+        ignoreUnused (minSliderPos, maxSliderPos);
+        return;
     }
 
-    // Knob body
-    const float bodyRadius = radius - arcWidth - 3.0f;
-    if (bodyRadius > 4.0f)
-    {
-        g.setGradientFill (ColourGradient (Colour (0xff30303a), centre.x, centre.y - bodyRadius,
-                                           Colour (0xff0e0e12), centre.x, centre.y + bodyRadius, false));
-        g.fillEllipse (centre.x - bodyRadius, centre.y - bodyRadius, bodyRadius * 2.0f, bodyRadius * 2.0f);
+    const float cx = area.getCentreX();
+    const float mid = area.getY() + area.getHeight() * 0.5f;
+    const auto fillProp = slider.getProperties()["faderColour"];
+    const Colour fill = fillProp.isVoid() ? Colour (0xff9fb1c9) : Colour ((uint32) (int64) fillProp);
 
-        g.setColour (Colour (0xff3a3a46));
-        g.drawEllipse (centre.x - bodyRadius, centre.y - bodyRadius, bodyRadius * 2.0f, bodyRadius * 2.0f, 1.0f);
+    g.setColour (Theme::track);
+    g.fillRoundedRectangle (Rectangle<float> (cx - 2.5f, area.getY(), 5.0f, area.getHeight()), 2.5f);
+    g.setColour (Theme::laneLine);
+    g.fillRect (Rectangle<float> (cx - 10.0f, mid - 1.0f, 20.0f, 2.0f));
+    g.setColour (fill);
+    g.fillRoundedRectangle (Rectangle<float> (cx - 2.5f, jmin (mid, sliderPos), 5.0f, std::abs (sliderPos - mid)), 2.5f);
+    g.setColour (Theme::text);
+    g.fillRoundedRectangle (Rectangle<float> (cx - 13.0f, sliderPos - 7.0f, 26.0f, 14.0f), 4.0f);
+}
 
-        Path pointer;
-        const float pw = jmax (2.0f, bodyRadius * 0.12f);
-        pointer.addRoundedRectangle (-pw * 0.5f, -bodyRadius + 2.5f, pw, bodyRadius * 0.46f, pw * 0.5f);
-        pointer.applyTransform (AffineTransform::rotation (angle).translated (centre.x, centre.y));
+int NeuralLookAndFeel::getSliderThumbRadius (Slider& slider)
+{
+    if ((bool) slider.getProperties()["eqFader"])
+        return 8;
+    return 11;
+}
 
-        g.setColour (enabled ? slider.findColour (Slider::rotarySliderFillColourId).brighter (0.3f) : Colour (0xff555560));
-        g.fillPath (pointer);
-    }
+void NeuralLookAndFeel::drawPopupMenuBackground (Graphics& g, int width, int height)
+{
+    g.fillAll (Theme::panel);
+    g.setColour (Theme::outline);
+    g.drawRect (0, 0, width, height, 1);
+}
+
+void NeuralLookAndFeel::drawScrollbar (Graphics& g, ScrollBar&, int x, int y, int width, int height, bool vertical,
+                                       int thumbStart, int thumbSize, bool, bool)
+{
+    auto thumb = vertical ? Rectangle<int> (x + 3, thumbStart, width - 6, thumbSize)
+                          : Rectangle<int> (thumbStart, y + 3, thumbSize, height - 6);
+    g.setColour (Theme::outline);
+    g.fillRoundedRectangle (thumb.toFloat(), 3.0f);
+}
+
+void NeuralLookAndFeel::drawComboBox (Graphics& g, int width, int height, bool, int, int, int, int, ComboBox& box)
+{
+    auto r = Rectangle<int> (0, 0, width, height).toFloat().reduced (0.5f);
+    g.setColour (Theme::control);
+    g.fillRoundedRectangle (r, 10.0f);
+    g.setColour (box.hasKeyboardFocus (false) ? Theme::accent : Theme::outline);
+    g.drawRoundedRectangle (r, 10.0f, 1.0f);
+
+    Path arrow;
+    const float ax = (float) width - 22.0f, ay = (float) height * 0.5f;
+    arrow.startNewSubPath (ax - 6.0f, ay - 3.0f);
+    arrow.lineTo (ax, ay + 3.0f);
+    arrow.lineTo (ax + 6.0f, ay - 3.0f);
+    g.setColour (Theme::dim);
+    g.strokePath (arrow, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
 }

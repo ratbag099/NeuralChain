@@ -1,11 +1,16 @@
 #pragma once
 #include "Common.h"
+#include "Audio/Tempo.h"
+#include "Audio/Tuner.h"
 
-/** Input stage (channel select + gain) and master stage (gain + mute). Both meter their output peak. */
+/** Input stage (channel select, noise gate, gain) and master stage (gain + mute). Both meter their output peak.
+
+    The gate is NeuralChain's single global gate: every hosted plugin's own gate is switched off, so the signal is
+    gated once, right at the input. */
 class StageProcessor final : public AudioProcessor
 {
 public:
-    enum class Kind { input, master };
+    enum class Kind { input, master, gain };   // gain: lane / path level
     enum InputMode { left = 0, right = 1, stereo = 2 };
 
     explicit StageProcessor (Kind k)
@@ -23,12 +28,36 @@ public:
     void setMuted (bool m)          { muted = m; }
     bool isMuted() const            { return muted.load(); }
 
+    void setGateEnabled (bool b)            { gateEnabled = b; }
+    bool isGateEnabled() const              { return gateEnabled.load(); }
+    void setGateThresholdDb (float db)      { gateThresholdDb = db; }
+    float getGateThresholdDb() const        { return gateThresholdDb.load(); }
+    bool isGateOpen() const                 { return gateOpen.load(); }
+
+    /** Input stage of path 1 feeds the tuner. */
+    void setFeedsTuner (bool b)             { feedsTuner = b; }
+
     /** Returns the peak since the last call (linear) and resets it. */
     float takePeak (int channel)    { return peaks[(size_t) jlimit (0, 1, channel)].exchange (0.0f); }
 
     // AudioProcessor
-    const String getName() const override                  { return kind == Kind::input ? "Input" : "Master"; }
-    void prepareToPlay (double, int) override              { lastGain = 1.0f; }
+    const String getName() const override                  { return kind == Kind::input ? "Input" : (kind == Kind::master ? "Master" : "Level"); }
+
+    void prepareToPlay (double sampleRate, int) override
+    {
+        lastGain = 1.0f;
+        envelope = 0.0f;
+        gateGain = 1.0f;
+        holdSamples = 0;
+        sr = sampleRate > 0.0 ? sampleRate : 48000.0;
+
+        auto coef = [this] (double ms) { return (float) std::exp (-1.0 / (0.001 * ms * sr)); };
+        envRelease  = coef (15.0);     // envelope decay
+        gainAttack  = coef (0.8);      // gate opening
+        gainRelease = coef (70.0);     // gate closing
+        holdLength  = (int) (0.040 * sr);
+    }
+
     void releaseResources() override {}
 
     bool isBusesLayoutSupported (const BusesLayout& l) const override
@@ -52,6 +81,15 @@ public:
                 default: break;
             }
         }
+
+        if (kind == Kind::input && feedsTuner && numCh > 0)
+            Tuner::get().push (buffer.getReadPointer (0), n, sr);
+
+        if (kind == Kind::master)
+            Tempo::get().advance (n, sr);
+
+        if (kind == Kind::input && gateEnabled.load())
+            applyGate (buffer);
 
         const float target = muted.load() ? 0.0f : Decibels::decibelsToGain (gainDb.load());
         buffer.applyGainRamp (0, n, lastGain, target);
@@ -79,12 +117,62 @@ public:
     void setStateInformation (const void*, int) override {}
 
 private:
+    /** Peak-envelope gate with hysteresis (closes 6 dB below the threshold) and a 40 ms hold. */
+    void applyGate (AudioBuffer<float>& buffer)
+    {
+        const int n = buffer.getNumSamples();
+        const int numCh = jmin (2, buffer.getNumChannels());
+        const float openLevel  = Decibels::decibelsToGain (gateThresholdDb.load());
+        const float closeLevel = openLevel * 0.5f;
+        bool open = gateOpen.load();
+
+        for (int i = 0; i < n; ++i)
+        {
+            float peak = 0.0f;
+            for (int c = 0; c < numCh; ++c)
+                peak = jmax (peak, std::abs (buffer.getSample (c, i)));
+
+            envelope = peak > envelope ? peak : envelope * envRelease;
+
+            if (envelope >= openLevel)
+            {
+                open = true;
+                holdSamples = holdLength;
+            }
+            else if (envelope < closeLevel)
+            {
+                if (holdSamples > 0)
+                    --holdSamples;
+                else
+                    open = false;
+            }
+
+            const float target = open ? 1.0f : 0.0f;
+            const float coef = target > gateGain ? gainAttack : gainRelease;
+            gateGain = target + (gateGain - target) * coef;
+
+            for (int c = 0; c < numCh; ++c)
+                buffer.setSample (c, i, buffer.getSample (c, i) * gateGain);
+        }
+
+        gateOpen.store (open);
+    }
+
     const Kind kind;
+    bool feedsTuner = false;
     std::atomic<float> gainDb { 0.0f };
     std::atomic<int> inputMode { stereo };
     std::atomic<bool> muted { false };
     std::array<std::atomic<float>, 2> peaks {};
     float lastGain = 1.0f;
+
+    std::atomic<bool> gateEnabled { true };
+    std::atomic<float> gateThresholdDb { -60.0f };
+    std::atomic<bool> gateOpen { false };
+    double sr = 48000.0;
+    float envelope = 0.0f, gateGain = 1.0f;
+    float envRelease = 0.999f, gainAttack = 0.9f, gainRelease = 0.999f;
+    int holdSamples = 0, holdLength = 1920;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StageProcessor)
 };

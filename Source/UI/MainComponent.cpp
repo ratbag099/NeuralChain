@@ -1,19 +1,20 @@
 #include "UI/MainComponent.h"
+#include "Audio/Tempo.h"
 #include "Presets/ChainFile.h"
 #include "Settings/AppSettings.h"
 #include "Settings/CrashHandler.h"
 #include "Settings/SessionMonitor.h"
 
 MainComponent::MainComponent()
+    : library (AppSettings::get().getPresetsDir())
 {
     startTimeMs = Time::getMillisecondCounter();
-
     LookAndFeel::setDefaultLookAndFeel (&lnf);
-    applyTheme (AppSettings::get().isDarkTheme());
 
-    // --- plugin formats + cached plugin list
+    // --- plugin formats, cached plugin list, module catalog from earlier profiles
     formatManager.addFormat (new VST3PluginFormat());
     scanner.loadCache();
+    rebuildCatalog();
 
     // --- audio device (restore the last setup; on first run prefer ASIO when drivers exist)
     auto savedAudio = AppSettings::get().getAudioDeviceState();
@@ -28,99 +29,86 @@ MainComponent::MainComponent()
         Logger::writeToLog ("Audio device: " + dev->getName() + " (" + dev->getTypeName() + "), "
                             + String (dev->getCurrentSampleRate()) + " Hz, buffer " + String (dev->getCurrentBufferSizeSamples()));
 
-    // --- wiring
-    engine.addChangeListener (this);
+    // --- foot controller (MIDI)
+    foot = std::make_unique<FootController> (deviceManager, engine);
+    foot->onLoadPreset = [this] (int i) { loadPreset (i); };
+    foot->getCurrentPreset = [this] { return currentPreset; };
+    foot->getPresetName = [this] (int i) { return i == currentPreset ? currentName : library.nameOf (i); };
+    if (foot->hasLiveLogic())
+        Logger::writeToLog ("Blackstar Live Logic found");
+
+    // --- view
+    view = std::make_unique<AppView> (engine, catalog, scanner, knownList, deviceManager, *foot, library);
+    addAndMakeVisible (*view);
+
+    view->onMenu = [this] { showMenu(); };
+    view->onPrevPreset = [this] { stepPreset (-1); };
+    view->onNextPreset = [this] { stepPreset (1); };
+    view->onLoadPreset = [this] (int i) { loadPreset (i); };
+    view->onSavePresetAt = [this] (int i) { savePresetAt (i); };
+    view->onDeletePreset = [this] (int i) { deletePreset (i); };
+    view->onFullscreen = [this] { toggleFullscreen(); };
+    view->onOpenPluginWindow = [this] (SlotProcessor* s) { togglePluginWindow (s); };
 
     engine.onSlotAboutToBeRemoved = [this] (SlotProcessor* s)
     {
-        windows.erase (s);                      // closes the editor before the plugin is destroyed
-        board.slotAboutToBeRemoved (s);         // destroys the card (and its knobs) synchronously
-        if (paramPanel.getSlot() == s)
-            paramPanel.setSlot (nullptr);
+        windows.erase (s);               // closes the editor before the plugin is destroyed / reused
+        view->slotAboutToBeRemoved (s);
     };
-    engine.onMessage = [this] (const String& m) { showMessage (m); };
+    engine.onMessage = [this] (const String& m) { view->showMessage (m, 9000); };
+    engine.addChangeListener (this);
 
-    browser.onAddPlugin = [this] (const PluginDescription& d) { engine.addPlugin (d); };
-    board.onSelectionChanged = [this] (SlotProcessor* s) { paramPanel.setSlot (s); };
-    board.onOpenEditor = [this] (SlotProcessor* s) { togglePluginWindow (s); };
-    paramPanel.onToggleGui = [this] { togglePluginWindow (board.getSelectedSlot()); };
-
-    // --- UI
-    addAndMakeVisible (browser);
-    addAndMakeVisible (board);
-    addAndMakeVisible (paramPanel);
-
-    newButton.onClick     = [this] { newChain(); };
-    openButton.onClick    = [this] { openChain(); };
-    saveButton.onClick    = [this] { saveChain(); };
-    saveAsButton.onClick  = [this] { saveChainAs(); };
-    audioButton.onClick   = [this] { showAudioSettings(); };
-    crashButton.onClick   = [this] { openCrashFolder(); };
-    crashButton.setTooltip ("Open the folder with crash reports and logs. (Ctrl+Alt+Shift+click simulates a crash to test the reporting.)");
-    themeButton.onClick   = [this]
+    scanner.onFinished = [this]
     {
-        const bool dark = ! AppSettings::get().isDarkTheme();
-        AppSettings::get().setDarkTheme (dark);
-        applyTheme (dark);
+        rebuildCatalog();
+        ensureDefaultChain();
     };
 
-    for (auto* b : { &newButton, &openButton, &saveButton, &saveAsButton, &audioButton, &themeButton, &crashButton })
-        addAndMakeVisible (*b);
+    setWantsKeyboardFocus (true);
+    setSize (AppView::designWidth, AppView::designHeight);
 
-    fileLabel.setJustificationType (Justification::centredLeft);
-    fileLabel.setColour (Label::textColourId, Theme::dim);
-    addAndMakeVisible (fileLabel);
+    // --- restore the last session: the working state (with unsaved edits) and which preset it is
+    currentPreset = jlimit (0, PresetLibrary::numPresets - 1, (int) AppSettings::get().getValue ("currentPreset", 0));
+    currentName = AppSettings::get().getValue ("currentPresetName", "New preset").toString();
 
-    inputModeBox.addItem ("Mono: input 1", 1);
-    inputModeBox.addItem ("Mono: input 2", 2);
-    inputModeBox.addItem ("Stereo", 3);
-    inputModeBox.setSelectedId (3, dontSendNotification);
-    inputModeBox.onChange = [this] { engine.getInput().setInputMode (inputModeBox.getSelectedId() - 1); };
-    inputModeBox.setTooltip ("Which interface input feeds the chain. Use Mono for a guitar on a stereo interface.");
-
-    auto setupGain = [] (Slider& s, double minDb, double maxDb)
+    if (auto xml = parseXML (AppSettings::get().getAutosaveFile()))
     {
-        s.setSliderStyle (Slider::LinearHorizontal);
-        s.setTextBoxStyle (Slider::TextBoxRight, false, 64, 20);
-        s.setRange (minDb, maxDb, 0.1);
-        s.setDoubleClickReturnValue (true, 0.0);
-        s.setTextValueSuffix (" dB");
-        s.setValue (0.0, dontSendNotification);
-    };
-    setupGain (inputGain, -24.0, 24.0);
-    setupGain (masterGain, -60.0, 12.0);
-    inputGain.onValueChange  = [this] { engine.getInput().setGainDb ((float) inputGain.getValue()); };
-    masterGain.onValueChange = [this] { engine.getMaster().setGainDb ((float) masterGain.getValue()); };
+        const auto error = engine.loadFromXml (*xml);
+        if (error.isNotEmpty())
+            view->showMessage (error, 9000);
+        else
+            restoringSession = true;
 
-    muteButton.setTooltip ("Silence the output immediately");
-    muteButton.onClick = [this] { engine.getMaster().setMuted (muteButton.getToggleState()); };
+        // first start after 0.3: keep the old chain as preset 01A
+        if (error.isEmpty() && xml->getIntAttribute ("version") < 3 && ! library.exists (0))
+        {
+            currentPreset = 0;
+            currentName = "My chain";
+            Timer::callAfterDelay (4000, [safe = SafePointer<MainComponent> (this)]
+            {
+                if (safe != nullptr && ! safe->engine.isLoading())
+                    safe->savePresetAt (0);
+            });
+        }
+    }
+    else if (library.exists (currentPreset))
+    {
+        String name;
+        if (library.load (engine, currentPreset, name).isEmpty())
+        {
+            currentName = name;
+            restoringSession = true;
+        }
+    }
 
-    for (auto* c : std::initializer_list<Component*> { &inputLabel, &masterLabel, &inputModeBox, &inputGain, &masterGain,
-                                                       &inputMeter, &masterMeter, &muteButton, &statusLabel, &messageLabel })
-        addAndMakeVisible (*c);
-
-    for (auto* l : { &inputLabel, &masterLabel })
-        l->setColour (Label::textColourId, Theme::accent);
-
-    messageLabel.setJustificationType (Justification::centredRight);
-    messageLabel.setColour (Label::textColourId, Theme::warn);
-    statusLabel.setFont (FontOptions (13.0f));
-
-    setSize (1500, 900);
-    updateFileLabel();
-
-    // --- start up: restore last session, then refresh the plugin list in the background
-    ChainFile::restoreAutosave (engine);
+    ensureDefaultChain();
+    updateHeader();
     scanner.startScan (false);
     startTimerHz (15);
 
     const auto& previous = SessionMonitor::getPreviousSessionMessage();
     if (previous.isNotEmpty())
-    {
-        showMessage (previous, 60000);
-        AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "NeuralChain",
-                                          previous + "\n\nThe report is in the crash folder - use the \"Crash logs\" button.");
-    }
+        view->showMessage (previous + "  (menu: Crash reports and logs folder)", 15000);
 }
 
 MainComponent::~MainComponent()
@@ -128,80 +116,63 @@ MainComponent::~MainComponent()
     stopTimer();
     deviceManager.removeChangeListener (this);
     engine.removeChangeListener (this);
+    scanner.onFinished = nullptr;
 
     if (! engine.isLoading())
         ChainFile::autosave (engine);
+    rememberCurrent();
 
     AppSettings::get().setAudioDeviceState (deviceManager.createStateXml().get());
     AppSettings::get().save();
 
     engine.onSlotAboutToBeRemoved = nullptr;
     engine.onMessage = nullptr;
-    board.onSelectionChanged = nullptr;
-    paramPanel.setSlot (nullptr);
     windows.clear();
+    view = nullptr;
+    foot = nullptr;
+
+    if (Desktop::getInstance().getKioskModeComponent() != nullptr)
+        Desktop::getInstance().setKioskModeComponent (nullptr, false);
 
     LookAndFeel::setDefaultLookAndFeel (nullptr);
 }
 
 //==============================================================================
-void MainComponent::paint (Graphics& g)
-{
-    g.fillAll (getLookAndFeel().findColour (ResizableWindow::backgroundColourId));
-}
-
 void MainComponent::resized()
 {
-    auto r = getLocalBounds().reduced (10);
+    const float scale = jmax (0.1f, jmin ((float) getWidth() / (float) AppView::designWidth,
+                                          (float) getHeight() / (float) AppView::designHeight));
 
-    auto top = r.removeFromTop (30);
-    themeButton.setBounds (top.removeFromRight (90));
-    top.removeFromRight (4);
-    crashButton.setBounds (top.removeFromRight (90));
-    top.removeFromRight (4);
-    audioButton.setBounds (top.removeFromRight (130));
-    top.removeFromRight (12);
-    newButton.setBounds (top.removeFromLeft (60));
-    top.removeFromLeft (4);
-    openButton.setBounds (top.removeFromLeft (80));
-    top.removeFromLeft (4);
-    saveButton.setBounds (top.removeFromLeft (60));
-    top.removeFromLeft (4);
-    saveAsButton.setBounds (top.removeFromLeft (90));
-    top.removeFromLeft (12);
-    fileLabel.setBounds (top);
+    view->setTransform (AffineTransform::scale (scale));
+    view->setBounds (0, 0, roundToInt ((float) getWidth() / scale), roundToInt ((float) getHeight() / scale));
+}
 
-    r.removeFromTop (8);
+void MainComponent::paint (Graphics& g)
+{
+    g.fillAll (Theme::bg);
+}
 
-    auto status = r.removeFromBottom (22);
-    statusLabel.setBounds (status.removeFromLeft ((int) (status.getWidth() * 0.7f)));
-    messageLabel.setBounds (status);
-    r.removeFromBottom (6);
+bool MainComponent::keyPressed (const KeyPress& key)
+{
+    const bool cmd = key.getModifiers().isCommandDown();
+    const auto c = key.getTextCharacter();
 
-    auto strip = r.removeFromBottom (40);
-    r.removeFromBottom (8);
+    if (key == KeyPress::F11Key)                          { toggleFullscreen(); return true; }
+    if (key == KeyPress::escapeKey)
+    {
+        if (! view->closeOverlays() && Desktop::getInstance().getKioskModeComponent() != nullptr)
+            toggleFullscreen();
+        return true;
+    }
+    if (! cmd && c >= '1' && c <= '6')                    { foot->switchDown (c - '1', false); foot->switchUp (c - '1', false); return true; }
+    if (! cmd && (c == 't' || c == 'T'))                  { view->toggleTuner(); return true; }
+    if (key == KeyPress::leftKey)                         { stepPreset (-1); return true; }
+    if (key == KeyPress::rightKey)                        { stepPreset (1); return true; }
+    if (cmd && key.getKeyCode() == 'S')                   { savePreset(); return true; }
+    if (cmd && key.getKeyCode() == 'N')                   { newPreset(); return true; }
+    if (cmd && key.getKeyCode() == 'O')                   { importChain(); return true; }
 
-    auto left = strip.removeFromLeft (strip.getWidth() / 2 - 6);
-    strip.removeFromLeft (12);
-
-    inputLabel.setBounds (left.removeFromLeft (60));
-    inputModeBox.setBounds (left.removeFromLeft (120).reduced (0, 6));
-    left.removeFromLeft (6);
-    inputMeter.setBounds (left.removeFromRight (150).reduced (0, 8));
-    inputGain.setBounds (left);
-
-    masterLabel.setBounds (strip.removeFromLeft (64));
-    muteButton.setBounds (strip.removeFromRight (120));
-    masterMeter.setBounds (strip.removeFromRight (150).reduced (0, 8));
-    masterGain.setBounds (strip);
-
-    browser.setBounds (r.removeFromLeft (jlimit (300, 380, (int) (r.getWidth() * 0.22f))));
-    r.removeFromLeft (10);
-
-    const int boardHeight = jmin (SlotCard::cardHeight + 32 + 14, (int) (r.getHeight() * 0.66f));
-    board.setBounds (r.removeFromTop (boardHeight));
-    r.removeFromTop (8);
-    paramPanel.setBounds (r);
+    return false;
 }
 
 //==============================================================================
@@ -209,7 +180,10 @@ void MainComponent::changeListenerCallback (ChangeBroadcaster* source)
 {
     if (source == &engine)
     {
-        syncStageControls();
+        updateHeader();
+
+        if (restoringSession && ! engine.isLoading())
+            restoringSession = false;
     }
     else if (source == &deviceManager)
     {
@@ -222,32 +196,289 @@ void MainComponent::changeListenerCallback (ChangeBroadcaster* source)
     }
 }
 
+/** A new, empty preset gets Amp -> Cab -> EQ from the first plugin that has all three. */
+void MainComponent::ensureDefaultChain()
+{
+    if (restoringSession || engine.isLoading() || engine.getNumSlots() > 0)
+        return;
+
+    if (auto core = catalog.defaultCore())
+    {
+        Logger::writeToLog ("Default chain from " + (*core)[0].plugin.name);
+        for (int i = 0; i < 3; ++i)
+            engine.placeModule ((*core)[(size_t) i], { 0, 0, 2 + i });
+        Timer::callAfterDelay (1500, [safe = SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->engine.clearDirty(); });
+    }
+}
+
 void MainComponent::timerCallback()
 {
-    auto& in = engine.getInput();
-    auto& master = engine.getMaster();
-    inputMeter.setLevels (in.takePeak (0), in.takePeak (1));
-    masterMeter.setLevels (master.takePeak (0), master.takePeak (1));
-
     ++tick;
 
     if (tick % 4 == 0)
-        updateStatusBar();
+    {
+        updateStatus();
+        updateHeader();
+    }
 
     if (tick % 15 == 0)                            // once a second
         heartbeat (tick % 75 == 0);                // ...and to disk every 5 s
 
     if (tick % 450 == 0 && ! engine.isLoading())   // ~ every 30 s
-        ChainFile::autosave (engine);
-
-    if (messageExpiry != 0 && Time::getMillisecondCounter() > messageExpiry)
     {
-        messageLabel.setText ({}, dontSendNotification);
-        messageExpiry = 0;
+        ChainFile::autosave (engine);
+        rememberCurrent();
     }
 }
 
-void MainComponent::updateStatusBar()
+//==============================================================================
+// Presets
+
+void MainComponent::rememberCurrent()
+{
+    AppSettings::get().setValue ("currentPreset", currentPreset);
+    AppSettings::get().setValue ("currentPresetName", currentName);
+}
+
+void MainComponent::updateHeader()
+{
+    view->setPreset (PresetLibrary::locationText (currentPreset), currentName, engine.isDirty());
+}
+
+void MainComponent::loadPreset (int index)
+{
+    index = jlimit (0, PresetLibrary::numPresets - 1, index);
+
+    // unsaved edits are kept with the preset they belong to (like a hardware unit set to auto-save)
+    if (engine.isDirty() && ! engine.isLoading() && (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true))
+        if (library.save (engine, currentPreset, currentName))
+            Logger::writeToLog ("Saved edits of " + PresetLibrary::shortLocation (currentPreset) + " before switching");
+
+    String name;
+    const auto result = library.load (engine, index, name);
+    currentPreset = index;
+
+    if (result == "empty")
+    {
+        engine.clearChain();
+        currentName = "New preset";
+        ensureDefaultChain();
+    }
+    else if (result.isNotEmpty())
+    {
+        view->showMessage (result, 8000);
+    }
+    else
+    {
+        currentName = name;
+    }
+
+    Logger::writeToLog ("Preset " + PresetLibrary::shortLocation (index) + " " + currentName);
+    rememberCurrent();
+    updateHeader();
+    view->refreshPresets();
+    foot->setBrowseBank (PresetLibrary::bankOf (index));
+}
+
+void MainComponent::stepPreset (int delta)
+{
+    loadPreset ((currentPreset + delta + PresetLibrary::numPresets) % PresetLibrary::numPresets);
+}
+
+void MainComponent::savePreset()
+{
+    savePresetAt (currentPreset);
+}
+
+void MainComponent::savePresetAt (int index)
+{
+    if (engine.isLoading())
+    {
+        view->showMessage ("The preset is still loading - try again in a moment.");
+        return;
+    }
+
+    if (library.save (engine, index, currentName))
+    {
+        currentPreset = index;
+        engine.clearDirty();
+        rememberCurrent();
+        view->showMessage ("Saved " + PresetLibrary::shortLocation (index) + "  " + currentName, 3000);
+        view->refreshPresets();
+    }
+    else
+    {
+        view->showMessage ("Could not save to " + library.fileFor (index).getFullPathName());
+    }
+
+    updateHeader();
+}
+
+void MainComponent::deletePreset (int index)
+{
+    if (library.remove (index))
+        view->showMessage ("Deleted preset " + PresetLibrary::shortLocation (index) + " (moved to the recycle bin)", 4000);
+    view->refreshPresets();
+}
+
+void MainComponent::renamePreset()
+{
+    auto* w = new AlertWindow ("Rename preset", PresetLibrary::locationText (currentPreset), MessageBoxIconType::NoIcon);
+    w->addTextEditor ("name", currentName);
+    w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
+    w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
+    w->enterModalState (true, ModalCallbackFunction::create ([safe = SafePointer<MainComponent> (this), w] (int ok)
+    {
+        if (safe == nullptr || ok != 1)
+            return;
+
+        const auto n = w->getTextEditorContents ("name").trim();
+        if (n.isNotEmpty())
+        {
+            safe->currentName = n;
+            safe->engine.markDirty();
+            safe->updateHeader();
+        }
+    }), true);
+}
+
+void MainComponent::newPreset()
+{
+    engine.clearChain();
+    currentName = "New preset";
+    ensureDefaultChain();
+    updateHeader();
+}
+
+void MainComponent::importChain()
+{
+    chooser = std::make_unique<FileChooser> ("Import a chain or preset", AppSettings::get().getLastChainDir(), "*" + ChainFile::extension);
+    chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this] (const FileChooser& fc)
+    {
+        const auto f = fc.getResult();
+        if (f == File())
+            return;
+
+        AppSettings::get().setLastChainDir (f.getParentDirectory());
+        const auto error = ChainFile::load (engine, f);
+        if (error.isNotEmpty())
+        {
+            view->showMessage (error, 9000);
+            return;
+        }
+
+        if (auto xml = parseXML (f))
+            currentName = xml->getStringAttribute ("name", f.getFileNameWithoutExtension());
+        engine.markDirty();
+        updateHeader();
+        view->showMessage ("Imported into " + PresetLibrary::shortLocation (currentPreset) + " - save to keep it", 5000);
+    });
+}
+
+void MainComponent::exportChain()
+{
+    chooser = std::make_unique<FileChooser> ("Export preset", AppSettings::get().getLastChainDir().getChildFile (File::createLegalFileName (currentName)),
+                                             "*" + ChainFile::extension);
+    chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::warnAboutOverwriting,
+                          [this] (const FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (f == File())
+            return;
+
+        AppSettings::get().setLastChainDir (f.getParentDirectory());
+        auto xml = engine.createXml();
+        xml->setAttribute ("name", currentName);
+        if (xml->writeTo (f.withFileExtension (ChainFile::extension)))
+            view->showMessage ("Exported " + f.getFileName(), 3000);
+    });
+}
+
+void MainComponent::showMenu()
+{
+    const bool autoSave = (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true);
+
+    PopupMenu m;
+    m.addSectionHeader (PresetLibrary::locationText (currentPreset) + "  " + currentName);
+    m.addItem (1, "Save preset  (Ctrl+S)", true);
+    m.addItem (2, "Rename preset ...");
+    m.addItem (3, "Save to another slot ...  (PRESETS)");
+    m.addItem (4, "New empty preset");
+    m.addItem (5, "Revert to saved", library.exists (currentPreset) && engine.isDirty());
+    m.addSeparator();
+    m.addItem (6, "Import .nchain file ...");
+    m.addItem (7, "Export .nchain file ...");
+    m.addSeparator();
+    m.addItem (8, "Remove INPUT 2 path", engine.isPathEnabled (1));
+    m.addItem (9, "Tuner  (T)");
+    m.addItem (10, "Tap tempo: " + String (Tempo::get().getBpm(), 1) + " BPM");
+    m.addItem (11, "Save edits when switching presets", true, autoSave);
+    m.addSeparator();
+    m.addItem (12, "Full screen  (F11)");
+    m.addItem (13, "Crash reports and logs folder");
+
+    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (44),
+                     [safe = SafePointer<MainComponent> (this), autoSave] (int r)
+    {
+        if (safe == nullptr)
+            return;
+
+        switch (r)
+        {
+            case 1:  safe->savePreset(); break;
+            case 2:  safe->renamePreset(); break;
+            case 3:  safe->view->toggleDrawer (0); break;
+            case 4:  safe->newPreset(); break;
+            case 5:  safe->engine.clearDirty(); safe->loadPreset (safe->currentPreset); break;
+            case 6:  safe->importChain(); break;
+            case 7:  safe->exportChain(); break;
+            case 8:  safe->engine.setPath2Enabled (false); break;
+            case 9:  safe->view->toggleTuner(); break;
+            case 10: Tempo::get().tap(); break;
+            case 11: AppSettings::get().setValue ("autoSaveOnSwitch", ! autoSave); break;
+            case 12: safe->toggleFullscreen(); break;
+            case 13: safe->openCrashFolder(); break;
+            default: break;
+        }
+    });
+}
+
+//==============================================================================
+void MainComponent::togglePluginWindow (SlotProcessor* slot)
+{
+    if (slot == nullptr || slot->getInner() == nullptr)
+        return;
+
+    if (auto it = windows.find (slot); it != windows.end())
+    {
+        windows.erase (it);
+        slot->refreshModel();
+        return;
+    }
+
+    if (! slot->getInner()->hasEditor())
+        return;
+
+    auto* editor = slot->getInner()->createEditorIfNeeded();
+    if (editor == nullptr)
+        return;
+
+    windows[slot] = std::make_unique<PluginWindow> (editor, slot->getDescription().name + "  -  " + slot->getSpec().title(),
+        [safe = SafePointer<MainComponent> (this), slot]
+        {
+            MessageManager::callAsync ([safe, slot]
+            {
+                if (safe == nullptr || ! safe->engine.contains (slot))
+                    return;   // the block was removed meanwhile
+
+                safe->windows.erase (slot);
+                slot->refreshModel();   // the user may have changed things in the plugin's own window
+                safe->engine.markDirty();
+            });
+        });
+}
+
+void MainComponent::updateStatus()
 {
     String text;
     bool warn = false;
@@ -255,32 +486,27 @@ void MainComponent::updateStatusBar()
     if (auto* dev = deviceManager.getCurrentAudioDevice())
     {
         const double sr = jmax (1.0, dev->getCurrentSampleRate());
-        const double roundTripMs = 1000.0 * (dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples()) / sr;
-        const double chainMs = 1000.0 * engine.getTotalLatencySamples() / sr;
+        const double latencyMs = 1000.0 * (dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples()
+                                           + engine.getTotalLatencySamples()) / sr;
         const double cpu = deviceManager.getCpuUsage() * 100.0;
-        const int deviceXruns = dev->getXRunCount();
-        const int overloads = deviceManager.getXRunCount() - jmax (0, deviceXruns);
+        const int xruns = deviceManager.getXRunCount();
 
-        text << dev->getName() << " (" << dev->getTypeName() << ")   |   "
-             << String (sr / 1000.0, 1) << " kHz   |   " << dev->getCurrentBufferSizeSamples() << " smp   |   "
-             << "round-trip ~" << String (roundTripMs, 1) << " ms   |   chain latency " << String (chainMs, 1) << " ms   |   "
-             << "CPU " << String (cpu, 0) << "%   |   dropouts " << (deviceXruns >= 0 ? String (deviceXruns) : String ("n/a"))
-             << "   |   overloads " << overloads;
+        text << dev->getName() << "   " << String (sr / 1000.0, 1) << " kHz / " << dev->getCurrentBufferSizeSamples()
+             << "   latency ~" << String (latencyMs, 1) << " ms   CPU " << String (cpu, 0) << "%   dropouts " << xruns;
 
-        if (cpu > 80.0)     { text << "   -   WARNING: CPU is high"; warn = true; }
-        if (chainMs > 15.0) { text << "   -   WARNING: chain latency is high"; warn = true; }
+        if (engine.isLoading())   text = "Loading modules ...   " + text;
+        if (scanner.isScanning()) text = scanner.getStatusText() + "   " + text;
+        warn = cpu > 80.0;
     }
     else
     {
-        text = "No audio device - open \"Audio settings...\"";
+        text = "No audio device - open AUDIO";
         warn = true;
     }
 
-    statusLabel.setText (text, dontSendNotification);
-    statusLabel.setColour (Label::textColourId, warn ? Theme::warn : getLookAndFeel().findColour (Label::textColourId));
+    view->setStatus (text, warn);
 }
 
-/** Once a second: refresh what the crash reporter knows, log dropouts, and defend the crash filter. */
 void MainComponent::heartbeat (bool writeToDisk)
 {
     String s;
@@ -292,41 +518,40 @@ void MainComponent::heartbeat (bool writeToDisk)
 
     if (auto* dev = deviceManager.getCurrentAudioDevice())
         s << "device: " << dev->getName() << " (" << dev->getTypeName() << ") " << String (dev->getCurrentSampleRate())
-          << " Hz, buffer " << dev->getCurrentBufferSizeSamples() << ", device-reported dropouts "
-          << dev->getXRunCount() << "\n";
+          << " Hz, buffer " << dev->getCurrentBufferSizeSamples() << ", device-reported dropouts " << dev->getXRunCount() << "\n";
     else
         s << "device: none\n";
 
     s << "dropouts+overloads total: " << xruns << "   audio CPU: " << String (cpu, 1) << " %\n"
       << "process: " << String (CrashHandler::processStats()) << "\n"
-      << "chain latency: " << engine.getTotalLatencySamples() << " samples, plugin CPU "
-      << String (engine.getTotalPluginCpu() * 100.0f, 1) << " %\n";
+      << "plugin scan: " << (scanner.isScanning() ? "RUNNING (" + scanner.getStatusText() + ")" : String ("idle")) << "\n"
+      << "transpose: " << engine.getTranspose() << ", gate " << (engine.getInput().isGateEnabled() ? "on" : "off") << "\n";
 
-    s << "plugin scan: " << (scanner.isScanning() ? "RUNNING (" + scanner.getCurrentPluginName() + ")" : String ("idle")) << "\n";
+    s << "preset: " << PresetLibrary::shortLocation (currentPreset) << " " << currentName << ", scene " << engine.getCurrentScene() + 1
+      << ", footswitch mode " << FootController::modeName (foot->getMode()) << ", tempo " << Tempo::get().getBpm() << "\n";
 
-    for (int i = 0; i < engine.getNumSlots(); ++i)
-        if (auto* slot = engine.getSlot (i))
-            s << "slot "<< (i + 1) << ": " << slot->getDescription().name << " | " << slot->getDescription().manufacturerName
-              << " | " << (slot->isPlaceholder() ? "NOT LOADED" : (slot->isBypassed() ? "bypassed" : "active"))
-              << " | cpu " << String (slot->getCpuLoad() * 100.0f, 1) << " % | latency " << slot->getLatencySamples()
-              << " | " << slot->getDescription().fileOrIdentifier << "\n";
+    for (auto* slot : engine.getAllInOrder())
+    {
+        const auto pos = engine.positionOf (slot);
+        s << "block path " << pos->path + 1 << " row " << pos->row + 1 << " slot " << pos->col + 1 << ": "
+          << ModuleTypes::roleName (slot->getSpec().role) << " " << slot->getSpec().title()
+          << " | " << slot->getDescription().name << " | " << (slot->isPlaceholder() ? "NOT LOADED" : (slot->isEngaged() ? "on" : "off"))
+          << " | cpu " << String (slot->getCpuLoad() * 100.0f, 1) << " % | latency " << slot->getLatencySamples() << "\n";
+    }
 
     CrashHandler::setHeartbeat (s.toStdString());
 
     if (writeToDisk)
     {
         SessionMonitor::writeHeartbeat (s);
-
         if (CrashHandler::reassert())
             Logger::writeToLog ("A plugin replaced the process crash filter - restored ours");
     }
 
     if (xruns > lastLoggedXruns)
-    {
         Logger::writeToLog ("Dropouts: +" + String (xruns - lastLoggedXruns) + " (total " + String (xruns) + "), audio CPU "
                             + String (cpu, 0) + " %, plugin CPU " + String (engine.getTotalPluginCpu() * 100.0f, 0) + " %, "
                             + CrashHandler::processStats());
-    }
 
     lastLoggedXruns = xruns;
 }
@@ -336,7 +561,7 @@ void MainComponent::openCrashFolder()
     if (ModifierKeys::currentModifiers.isShiftDown() && ModifierKeys::currentModifiers.isCtrlDown()
         && ModifierKeys::currentModifiers.isAltDown())
     {
-        Logger::writeToLog ("Simulating a crash (Ctrl+Alt+Shift+click on Crash logs)");
+        Logger::writeToLog ("Simulating a crash (Ctrl+Alt+Shift)");
         CrashHandler::simulateCrash();
         return;
     }
@@ -346,21 +571,6 @@ void MainComponent::openCrashFolder()
     dir.startAsProcess();
 }
 
-void MainComponent::showMessage (const String& m, int milliseconds)
-{
-    messageLabel.setText (m, dontSendNotification);
-    messageExpiry = Time::getMillisecondCounter() + (uint32) milliseconds;
-}
-
-void MainComponent::syncStageControls()
-{
-    inputGain.setValue (engine.getInput().getGainDb(), dontSendNotification);
-    inputModeBox.setSelectedId (engine.getInput().getInputMode() + 1, dontSendNotification);
-    masterGain.setValue (engine.getMaster().getGainDb(), dontSendNotification);
-    muteButton.setToggleState (engine.getMaster().isMuted(), dontSendNotification);
-}
-
-//==============================================================================
 void MainComponent::preferAsioOnFirstRun()
 {
     for (auto* type : deviceManager.getAvailableDeviceTypes())
@@ -375,7 +585,7 @@ void MainComponent::preferAsioOnFirstRun()
             const auto previous = deviceManager.getCurrentAudioDeviceType();
             deviceManager.setCurrentAudioDeviceType ("ASIO", true);
 
-            if (deviceManager.getCurrentAudioDevice() == nullptr)   // ASIO driver could not be opened
+            if (deviceManager.getCurrentAudioDevice() == nullptr)
                 deviceManager.setCurrentAudioDeviceType (previous, true);
         }
 
@@ -383,147 +593,24 @@ void MainComponent::preferAsioOnFirstRun()
     }
 }
 
-void MainComponent::showAudioSettings()
+void MainComponent::toggleFullscreen()
 {
-    // Channels are shown individually (not as stereo pairs) so a guitar can use a single input.
-    auto* selector = new AudioDeviceSelectorComponent (deviceManager, 0, 2, 0, 2, false, false, false, false);
-    selector->setSize (520, 460);
+    auto& desktop = Desktop::getInstance();
 
-    DialogWindow::LaunchOptions o;
-    o.content.setOwned (selector);
-    o.dialogTitle = "Audio settings";
-    o.componentToCentreAround = this;
-    o.dialogBackgroundColour = getLookAndFeel().findColour (ResizableWindow::backgroundColourId);
-    o.escapeKeyTriggersCloseButton = true;
-    o.useNativeTitleBar = true;
-    o.resizable = false;
-    o.launchAsync();
+    if (desktop.getKioskModeComponent() != nullptr)
+        desktop.setKioskModeComponent (nullptr, false);
+    else if (auto* top = getTopLevelComponent())
+        desktop.setKioskModeComponent (top, false);
+
+    grabKeyboardFocus();
 }
 
-//==============================================================================
-void MainComponent::updateFileLabel()
+void MainComponent::rebuildCatalog()
 {
-    fileLabel.setText (currentFile == File() ? String ("Untitled chain") : currentFile.getFullPathName(),
-                       dontSendNotification);
+    catalog.rebuild (knownList, [this] (const String& file) { return scanner.getProfileFileFor (file); });
+    Logger::writeToLog ("Module catalog: " + String (catalog.getNumPlugins()) + " plugins, "
+                        + String ((int) catalog.forRole (ModuleRole::amp).size()) + " amps, "
+                        + String ((int) catalog.forRole (ModuleRole::pre).size()) + " pre FX, "
+                        + String ((int) catalog.forRole (ModuleRole::post).size()) + " post FX");
 }
 
-void MainComponent::newChain()
-{
-    engine.clearChain();
-    currentFile = File();
-    updateFileLabel();
-}
-
-void MainComponent::openChain()
-{
-    chooser = std::make_unique<FileChooser> ("Open chain", AppSettings::get().getLastChainDir(), "*" + ChainFile::extension);
-
-    chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
-                          [this] (const FileChooser& fc)
-    {
-        const auto f = fc.getResult();
-        if (f == File())
-            return;
-
-        AppSettings::get().setLastChainDir (f.getParentDirectory());
-        const auto error = ChainFile::load (engine, f);
-
-        if (error.isNotEmpty())
-        {
-            showMessage (error);
-        }
-        else
-        {
-            currentFile = f;
-            updateFileLabel();
-        }
-    });
-}
-
-void MainComponent::saveChain()
-{
-    if (currentFile == File())
-        saveChainAs();
-    else
-        writeChain (currentFile);
-}
-
-void MainComponent::saveChainAs()
-{
-    chooser = std::make_unique<FileChooser> ("Save chain", AppSettings::get().getLastChainDir(), "*" + ChainFile::extension);
-
-    chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles
-                              | FileBrowserComponent::warnAboutOverwriting,
-                          [this] (const FileChooser& fc)
-    {
-        auto f = fc.getResult();
-        if (f == File())
-            return;
-
-        AppSettings::get().setLastChainDir (f.getParentDirectory());
-        writeChain (f.withFileExtension (ChainFile::extension));
-    });
-}
-
-void MainComponent::writeChain (const File& f)
-{
-    if (engine.isLoading())
-    {
-        showMessage ("The chain is still loading - try saving again in a moment.");
-        return;
-    }
-
-    if (ChainFile::save (engine, f))
-    {
-        currentFile = f;
-        updateFileLabel();
-        showMessage ("Saved " + f.getFileName());
-    }
-    else
-    {
-        showMessage ("Could not save " + f.getFullPathName());
-    }
-}
-
-//==============================================================================
-void MainComponent::togglePluginWindow (SlotProcessor* slot)
-{
-    if (slot == nullptr || slot->getInner() == nullptr)
-        return;
-
-    if (auto it = windows.find (slot); it != windows.end())
-    {
-        windows.erase (it);
-        return;
-    }
-
-    if (! slot->getInner()->hasEditor())
-    {
-        showMessage (slot->getDescription().name + " has no editor of its own.");
-        return;
-    }
-
-    auto* editor = slot->getInner()->createEditorIfNeeded();
-    if (editor == nullptr)
-        return;
-
-    windows[slot] = std::make_unique<PluginWindow> (editor, slot->getDescription().name,
-        [safe = SafePointer<MainComponent> (this), slot]
-        {
-            // Delete the window after the close-button handler has returned
-            MessageManager::callAsync ([safe, slot]
-            {
-                if (safe != nullptr)
-                    safe->windows.erase (slot);
-            });
-        });
-}
-
-void MainComponent::applyTheme (bool dark)
-{
-    lnf.setTheme (dark);
-    sendLookAndFeelChange();
-
-    if (auto* top = getTopLevelComponent())
-        top->sendLookAndFeelChange();
-}

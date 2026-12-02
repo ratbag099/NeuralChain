@@ -1,0 +1,87 @@
+#pragma once
+#include "Common.h"
+#include "Modules/ModuleTypes.h"
+#include "UI/Theme.h"
+
+/** Line icons (24 x 24 view box, stroked) and the small flat controls shared by all screens. */
+namespace Icons
+{
+    enum Kind { menu, left, right, plus, power, fullscreen, search, close, tuner, back };
+    const Path& get (Kind);
+    /** Icon of a block type: "amp", "cab", "eq" or a canonical effect type ("drive", "delay" ...). */
+    const Path& forType (const String& type);
+    void draw (Graphics&, const Path&, Rectangle<float> area, Colour, float strokeWidth = 2.2f);
+}
+
+namespace Blocks
+{
+    /** "amp" / "cab" / "eq" for the core, otherwise the effect type. */
+    String typeKey (const ModuleSpec&);
+    inline Colour colour (const ModuleSpec& s)  { return ModuleTypes::effectColour (typeKey (s)); }
+
+    /** Coloured rounded tile with the type icon in dark ink (grid tiles, editor title, picker). */
+    void drawTypeTile (Graphics&, Rectangle<float>, const ModuleSpec&, float corner, float alpha = 1.0f);
+}
+
+/** Flat pill / rounded button. Toggle buttons light up in the accent colour (or the given one). */
+class BarButton : public Button
+{
+public:
+    explicit BarButton (const String& text, bool isToggle = false, Colour onColour = Theme::accent);
+
+    void setFontSize (float s)               { fontSize = s; repaint(); }
+    void setCornerRadius (float r)           { corner = r; repaint(); }
+    void setIcon (Icons::Kind k)             { icon = (int) k; repaint(); }
+    void setDashed (bool d)                  { dashed = d; repaint(); }
+    /** Solid accent fill with dark text (selected segment, primary action). */
+    void setFilled (bool f)                  { filled = f; repaint(); }
+    void setTextColour (Colour c)            { textColour = c; repaint(); }
+
+    void paintButton (Graphics&, bool over, bool down) override;
+
+private:
+    Colour onColour;
+    std::optional<Colour> textColour;
+    float fontSize = 17.0f, corner = 13.0f;
+    int icon = -1;
+    bool dashed = false, filled = false;
+};
+
+/** Small round on/off button (gate power). */
+class RoundToggle final : public Button
+{
+public:
+    explicit RoundToggle (const String& name, Colour onColour = Theme::accent);
+    void paintButton (Graphics&, bool over, bool down) override;
+
+private:
+    Colour onColour;
+};
+
+/** Row of mutually exclusive options in a sunken track; the selected one is filled. */
+class SegmentedControl final : public Component
+{
+public:
+    explicit SegmentedControl (StringArray items, Colour selectedColour = Theme::accent);
+
+    void setSelected (int index, NotificationType = dontSendNotification);
+    int getSelected() const noexcept        { return selected; }
+    void setItems (const StringArray&);
+    void setFontSize (float s)              { fontSize = s; repaint(); }
+
+    std::function<void (int)> onChange;
+
+    void paint (Graphics&) override;
+    void mouseUp (const MouseEvent&) override;
+
+private:
+    Rectangle<float> itemArea (int index) const;
+
+    StringArray items;
+    Colour colour;
+    int selected = 0;
+    float fontSize = 17.0f;
+};
+
+/** Draws text that shrinks horizontally (down to 70 %) before it is cut with an ellipsis. */
+void drawFittedLine (Graphics&, const String&, Rectangle<float>, Justification, Font, Colour);

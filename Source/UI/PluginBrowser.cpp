@@ -12,6 +12,9 @@ PluginBrowser::PluginBrowser (KnownPluginList& list, PluginScanner& s)
 {
     searchBox.setTextToShowWhenEmpty ("Search plugins...", Theme::dim);
     searchBox.onTextChange = [this] { refresh(); };
+    searchBox.setFont (FontOptions (17.0f));
+    searchBox.setIndents (10, 10);
+    searchBox.setJustification (Justification::centredLeft);
     addAndMakeVisible (searchBox);
 
     categoryBox.addItem (allCategories, 1);
@@ -57,24 +60,24 @@ PluginBrowser::PluginBrowser (KnownPluginList& list, PluginScanner& s)
     addAndMakeVisible (addButton);
 
     auto& header = table.getHeader();
-    header.addColumn ("Name",     1, 220, 100, 500, TableHeaderComponent::defaultFlags);
-    header.addColumn ("Vendor",   2, 100, 60, 300, TableHeaderComponent::defaultFlags);
-    header.addColumn ("Category", 3, 80, 50, 200, TableHeaderComponent::defaultFlags);
-    header.addColumn ("Format",   4, 50, 40, 100, TableHeaderComponent::notResizable);
-    table.setRowHeight (24);
+    header.addColumn ("Name",     1, 300, 100, 600, TableHeaderComponent::defaultFlags);
+    header.addColumn ("Vendor",   2, 140, 60, 300, TableHeaderComponent::defaultFlags);
+    header.addColumn ("Category", 3, 110, 50, 200, TableHeaderComponent::defaultFlags);
+    header.addColumn ("Format",   4, 70, 40, 100, TableHeaderComponent::notResizable);
+    table.setRowHeight (38);
+    table.getHeader().setSize (table.getHeader().getWidth(), 32);
     table.setMultipleSelectionEnabled (false);
     addAndMakeVisible (table);
 
     summaryLabel.setJustificationType (Justification::centredLeft);
-    summaryLabel.setFont (FontOptions (12.5f));
+    summaryLabel.setFont (FontOptions (14.0f));
     summaryLabel.setColour (Label::textColourId, Theme::dim);
     addAndMakeVisible (summaryLabel);
 
     progressBar.setPercentageDisplay (false);
     addChildComponent (progressBar);
 
-    scanner.onProgress = [this] { updateScanUi(); };
-    scanner.onFinished = [this] { updateScanUi(); refresh(); };
+    startTimerHz (2);   // scan progress (the scanner callbacks belong to the main window)
 
     knownList.addChangeListener (this);
     refresh();
@@ -82,8 +85,7 @@ PluginBrowser::PluginBrowser (KnownPluginList& list, PluginScanner& s)
 
 PluginBrowser::~PluginBrowser()
 {
-    scanner.onProgress = nullptr;
-    scanner.onFinished = nullptr;
+    stopTimer();
     knownList.removeChangeListener (this);
 }
 
@@ -91,21 +93,21 @@ void PluginBrowser::resized()
 {
     auto r = getLocalBounds();
 
-    auto top = r.removeFromTop (28);
-    categoryBox.setBounds (top.removeFromRight (120).reduced (0, 1));
+    auto top = r.removeFromTop (42);
+    categoryBox.setBounds (top.removeFromRight (160).reduced (0, 1));
     top.removeFromRight (4);
     searchBox.setBounds (top.reduced (0, 1));
 
-    r.removeFromTop (4);
-    auto buttons = r.removeFromTop (26);
-    rescanButton.setBounds (buttons.removeFromLeft (80));
+    r.removeFromTop (6);
+    auto buttons = r.removeFromTop (42);
+    rescanButton.setBounds (buttons.removeFromLeft (110));
     buttons.removeFromLeft (4);
-    addButton.setBounds (buttons.removeFromLeft (104));
+    addButton.setVisible (false);
     buttons.removeFromLeft (8);
     neuralOnlyButton.setBounds (buttons);
 
     r.removeFromTop (4);
-    summaryLabel.setBounds (r.removeFromBottom (20));
+    summaryLabel.setBounds (r.removeFromBottom (24));
     progressBar.setBounds (r.removeFromBottom (16));
     r.removeFromBottom (2);
     table.setBounds (r);
@@ -168,7 +170,7 @@ void PluginBrowser::updateScanUi()
     neuralOnlyButton.setEnabled (! scanning);
 
     if (scanning)
-        summaryLabel.setText ("Scanning: " + scanner.getCurrentPluginName(), dontSendNotification);
+        summaryLabel.setText (scanner.getStatusText(), dontSendNotification);
 }
 
 void PluginBrowser::addSelected()
@@ -206,7 +208,7 @@ void PluginBrowser::paintCell (Graphics& g, int row, int columnId, int width, in
     }
 
     g.setColour (columnId == 1 ? Theme::text : Theme::dim);
-    g.setFont (FontOptions (13.5f));
+    g.setFont (FontOptions (16.0f));
     g.drawText (text, 6, 0, width - 10, height, Justification::centredLeft, true);
 }
 
@@ -218,3 +220,13 @@ void PluginBrowser::cellDoubleClicked (int row, int, const MouseEvent&)
 
 void PluginBrowser::returnKeyPressed (int)           { addSelected(); }
 void PluginBrowser::selectedRowsChanged (int last)   { addButton.setEnabled (last >= 0); }
+
+void PluginBrowser::timerCallback()
+{
+    const bool scanning = scanner.isScanning();
+    if (scanning || wasScanning)
+        updateScanUi();
+    if (wasScanning && ! scanning)
+        refresh();
+    wasScanning = scanning;
+}

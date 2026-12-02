@@ -1,29 +1,66 @@
 #pragma once
 #include "Common.h"
 
-/** Colours shared by the custom-painted parts of the UI (chain cards, knobs, meters). */
+/** Flat colours and fonts (no gradients, no glows). All sizes are logical pixels of the 1200 x 800 design surface;
+    the whole UI is scaled uniformly. */
 namespace Theme
 {
-    inline const Colour bg      { 0xff050507 };   // window background
-    inline const Colour panel   { 0xff0b0b0f };   // lists and side panels
-    inline const Colour card    { 0xff111116 };   // chain cards
-    inline const Colour cardTop { 0xff181820 };
-    inline const Colour outline { 0xff22222a };
-    inline const Colour text    { 0xffdcdee3 };
-    inline const Colour dim     { 0xff878a94 };
-    inline const Colour accent  { 0xff2ec4b6 };
-    inline const Colour warn    { 0xffffa94d };
-    inline const Colour danger  { 0xffff5d5d };
+    inline const Colour bg        { 0xff07080a };   // window
+    inline const Colour panel     { 0xff0c0d11 };   // header, footer, drawers
+    inline const Colour card      { 0xff14161c };   // blocks, gear
+    inline const Colour control   { 0xff121419 };   // buttons, pills
+    inline const Colour sunken    { 0xff0b0c10 };   // empty cells
+    inline const Colour outline   { 0xff262932 };
+    inline const Colour outline2  { 0xff2a2d36 };
+    inline const Colour divider   { 0xff1d1f26 };
+    inline const Colour track     { 0xff262932 };   // knob / fader tracks
+    inline const Colour text      { 0xffe6e8ec };
+    inline const Colour text2     { 0xffd3d6dc };
+    inline const Colour dim       { 0xff9a9ea8 };
+    inline const Colour dim2      { 0xffa4a8b2 };
+    inline const Colour faint     { 0xff5a5e69 };
+    inline const Colour accent    { 0xff2ec4b6 };
+    inline const Colour accentInk { 0xff7fe3d9 };   // accent text on dark
+    inline const Colour onAccent  { 0xff062925 };   // dark text on accent
+    inline const Colour led       { 0xffff4d42 };
+    inline const Colour ledOff    { 0xff3a3d47 };
+    inline const Colour warn      { 0xfff2a65a };
+    inline const Colour danger    { 0xffff5d5d };
+    inline const Colour laneLine  { 0xff3a3f4b };
+
+    // legacy names used by the drawers
+    inline const Colour cardTop   { 0xff181a21 };
+
+    inline Font font (float size, bool bold = false)
+    {
+        return Font (FontOptions (size, bold ? Font::bold : Font::plain));
+    }
+
+    /** Big display font for the preset name / tuner note. */
+    inline Font display (float size)
+    {
+        return Font (FontOptions (size, Font::bold)).withExtraKerningFactor (-0.015f);
+    }
 
     inline Colour categoryColour (const String& category)
     {
-        if (category == "Amp/Cab")     return Colour (0xffe76f51);
-        if (category == "Instrument")  return Colour (0xff9b7bff);
+        if (category == "Amp/Cab")     return Colour (0xfff2a65a);
+        if (category == "Instrument")  return Colour (0xffa77be8);
         return accent;
     }
+
+    inline Colour inkFor (Colour background)
+    {
+        return background.getPerceivedBrightness() > 0.55f ? Colour (0xff0b0c0f) : Colour (0xfff4f4f4);
+    }
+
+    /** Flat ring knob: grey track, coloured value arc, white pointer line. */
+    void drawRingKnob (Graphics&, Rectangle<float>, float pos01, Colour arc, bool enabled = true);
 }
 
-/** Near-black dark theme (default) and the stock light theme, plus a custom rotary-knob look. */
+/** Dark flat look: ring knobs, flat EQ faders, flat popup menus and scroll bars. Slider property "ringColour"
+    (int ARGB) sets the arc colour of a knob; vertical sliders with property "eqFader" are drawn as EQ faders
+    (property "faderColour" for the fill). */
 class NeuralLookAndFeel final : public LookAndFeel_V4
 {
 public:
@@ -33,4 +70,18 @@ public:
 
     void drawRotarySlider (Graphics&, int x, int y, int width, int height, float sliderPos,
                            float rotaryStartAngle, float rotaryEndAngle, Slider&) override;
+
+    void drawLinearSlider (Graphics&, int x, int y, int width, int height, float sliderPos, float minSliderPos,
+                           float maxSliderPos, Slider::SliderStyle, Slider&) override;
+
+    int getSliderThumbRadius (Slider&) override;
+
+    Font getPopupMenuFont() override                     { return Theme::font (20.0f); }
+    void drawPopupMenuBackground (Graphics&, int width, int height) override;
+    void drawScrollbar (Graphics&, ScrollBar&, int x, int y, int width, int height, bool isScrollbarVertical,
+                        int thumbStartPosition, int thumbSize, bool isMouseOver, bool isMouseDown) override;
+    int getDefaultScrollbarWidth() override              { return 12; }
+    Font getComboBoxFont (ComboBox&) override            { return Theme::font (18.0f, true); }
+    void drawComboBox (Graphics&, int width, int height, bool isButtonDown, int buttonX, int buttonY,
+                       int buttonW, int buttonH, ComboBox&) override;
 };

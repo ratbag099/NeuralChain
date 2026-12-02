@@ -1,0 +1,92 @@
+#pragma once
+#include "Common.h"
+#include "Audio/ChainEngine.h"
+#include "Control/FootController.h"
+#include "UI/KnobComponent.h"
+#include "UI/Widgets.h"
+
+/** Top of the screen: menu, previous / next preset, BANK · PRESET and the big preset name (readable from a few
+    metres), the one GATE and the one TRANSPOSE. */
+class HeaderBar final : public Component,
+                        private Timer
+{
+public:
+    static constexpr int height = 136;
+
+    explicit HeaderBar (ChainEngine&);
+    ~HeaderBar() override;
+
+    void setPreset (const String& location, const String& name, bool edited);
+    /** Re-reads gate / transpose from the engine (after a preset was loaded). */
+    void syncFromEngine();
+
+    std::function<void()> onMenu, onPrevious, onNext, onPresetName;
+
+    void resized() override;
+    void paint (Graphics&) override;
+    void mouseUp (const MouseEvent&) override;
+
+private:
+    void timerCallback() override;
+
+    ChainEngine& engine;
+    BarButton menuButton { {} }, prevButton { {} }, nextButton { {} };
+    RoundToggle gatePower { "gate" };
+    std::unique_ptr<KnobComponent> gateKnob, transposeKnob;
+    Rectangle<int> nameArea, gatePill, transposePill;
+    String location, name;
+    bool edited = false, gateWasOpen = false;
+};
+
+/** One of the six footswitches, mirroring the hardware (tap / hold work the same on screen). */
+class FootswitchButton final : public Component
+{
+public:
+    FootswitchButton (FootController&, int index);
+
+    void update();
+    void paint (Graphics&) override;
+    void mouseDown (const MouseEvent&) override;
+    void mouseUp (const MouseEvent&) override;
+
+private:
+    FootController& foot;
+    const int index;
+    FootController::SwitchInfo info;
+};
+
+/** Bottom of the screen: footswitch mode, tempo, master level, the drawers and the six footswitches. */
+class FooterBar final : public Component,
+                        private ChangeListener,
+                        private Timer
+{
+public:
+    static constexpr int height = 196;
+    enum Drawer { presets = 0, plugins, midi, audio, numDrawers };
+
+    FooterBar (ChainEngine&, FootController&);
+    ~FooterBar() override;
+
+    void setActiveDrawer (int drawerOrMinusOne);
+
+    std::function<void (int)> onDrawer;
+    std::function<void()> onFullscreen, onMaster;
+
+    void resized() override;
+    void paint (Graphics&) override;
+    void mouseUp (const MouseEvent&) override;
+
+private:
+    void changeListenerCallback (ChangeBroadcaster*) override;
+    void timerCallback() override;
+
+    ChainEngine& engine;
+    FootController& foot;
+    SegmentedControl modes { { "SCENES", "STOMPS", "PRESETS" } };
+    BarButton tempoButton { "TEMPO 120" };
+    OwnedArray<BarButton> drawerButtons;
+    BarButton fullscreenButton { {} };
+    OwnedArray<FootswitchButton> switches;
+    Rectangle<int> masterArea;
+    float meter[2] = { 0.0f, 0.0f };
+};

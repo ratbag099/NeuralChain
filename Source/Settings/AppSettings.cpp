@@ -54,8 +54,28 @@ File AppSettings::getCrashDir() const         { return getDataDir().getChildFile
 File AppSettings::getSessionLockFile() const  { return getDataDir().getChildFile ("session.lock"); }
 File AppSettings::getHeartbeatFile() const    { return getDataDir().getChildFile ("heartbeat.txt"); }
 
+File AppSettings::getProfilesDir() const      { return getDataDir().getChildFile ("profiles"); }
+File AppSettings::getPresetsDir() const       { return getDataDir().getChildFile ("presets"); }
+
+var AppSettings::getValue (const String& key, const var& defaultValue)
+{
+    if (! file().containsKey (key))
+        return defaultValue;
+    return file().getValue (key);
+}
+
+void AppSettings::setValue (const String& key, const var& value)
+{
+    file().setValue (key, value);
+}
+
+File AppSettings::getSkippedFile() const      { return getDataDir().getChildFile ("plugin-skipped.xml"); }
+
 bool AppSettings::isNeuralDspOnly()           { return file().getBoolValue ("neuralDspOnly", true); }
 void AppSettings::setNeuralDspOnly (bool b)   { file().setValue ("neuralDspOnly", b); }
+
+int AppSettings::getScannerVersion()          { return file().getIntValue ("scannerVersion", 1); }
+void AppSettings::setScannerVersion (int v)   { file().setValue ("scannerVersion", v); }
 
 StringArray AppSettings::getCustomPluginFolders()
 {

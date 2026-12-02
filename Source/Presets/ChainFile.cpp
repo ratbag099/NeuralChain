@@ -23,8 +23,7 @@ namespace ChainFile
         if (xml == nullptr || xml->getTagName() != "NeuralChain")
             return "Not a valid NeuralChain file: " + file.getFileName();
 
-        engine.loadFromXml (*xml);
-        return {};
+        return engine.loadFromXml (*xml);
     }
 
     bool autosave (const ChainEngine& engine)

@@ -5,7 +5,8 @@
 /** Lists the known plugins (Neural DSP only by default) with category / text filters and a Rescan button. */
 class PluginBrowser final : public Component,
                             private TableListBoxModel,
-                            private ChangeListener
+                            private ChangeListener,
+                            private Timer
 {
 public:
     PluginBrowser (KnownPluginList& list, PluginScanner& scanner);
@@ -28,6 +29,8 @@ private:
     void selectedRowsChanged (int lastRow) override;
 
     void changeListenerCallback (ChangeBroadcaster*) override;
+    void timerCallback() override;
+    bool wasScanning = false;
 
     void refresh();
     void addSelected();
