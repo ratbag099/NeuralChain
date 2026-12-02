@@ -10,7 +10,7 @@
         LANE                                                 A -3 dB · B -3 dB
                [ + ]   [chorus][octaver] [ + ] ...
 
-    Tap a block = edit it, tap an empty slot = add a block, long-press a block = menu, drag a block onto another
+    Tap a block = edit it, tap its LED (top right) = switch it on / off, tap an empty slot = add a block, long-press a block = menu, drag a block onto another
     slot = move it (swaps with the block there). The lane runs in parallel to the main row between its first and
     last block. */
 class GridView final : public Component,
@@ -45,6 +45,7 @@ private:
     std::optional<std::pair<int, int>> cellAt (Point<float>) const;
     Rectangle<float> rowLabelArea (int row) const;
     void paintTile (Graphics&, SlotProcessor*, Rectangle<float>, float alpha);
+    static Rectangle<float> ledArea (Rectangle<float> tile);
 
     ChainEngine& engine;
     int path = 0;
@@ -53,7 +54,7 @@ private:
     // touch state
     SlotProcessor* pressed = nullptr;
     std::optional<std::pair<int, int>> pressedCell;
-    bool dragging = false, longPressFired = false;
+    bool dragging = false, longPressFired = false, pressedLed = false, wasLoading = false;
     Point<float> dragPos, dragOffset;
     uint32 downTime = 0;
     std::map<SlotProcessor*, bool> lastLeds;

@@ -308,6 +308,7 @@ ParameterPanel::ParameterPanel()
     addAndMakeVisible (searchBox);
 
     viewport.setScrollBarsShown (true, false);
+    viewport.setScrollOnDragMode (Viewport::ScrollOnDragMode::all);
     addAndMakeVisible (viewport);
 }
 

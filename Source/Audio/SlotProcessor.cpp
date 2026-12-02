@@ -111,8 +111,7 @@ XmlElement* SlotProcessor::nodeFor (const ModuleControls::Control& c) const
     if (model == nullptr)
         return nullptr;
 
-    return c.childTag.isEmpty() ? NdspModel::sectionOf (*model, spec.sectionTag)
-                                : NdspModel::childOf (*model, spec.sectionTag, c.childTag);
+    return ModuleControls::nodeOf (*model, spec, c.childTag);
 }
 
 //==============================================================================
@@ -218,8 +217,7 @@ void SlotProcessor::setControlValue (const ModuleControls::Control& c, float nor
 
     editModel ([&] (XmlElement& m)
     {
-        auto* node = c.childTag.isEmpty() ? NdspModel::sectionOf (m, spec.sectionTag)
-                                          : NdspModel::childOf (m, spec.sectionTag, c.childTag);
+        auto* node = ModuleControls::nodeOf (m, spec, c.childTag);
         if (node == nullptr)
             return;
 
@@ -253,8 +251,7 @@ void SlotProcessor::setControlValues (const std::vector<std::pair<ModuleControls
     {
         for (auto& [c, v] : viaState)
         {
-            auto* node = c.childTag.isEmpty() ? NdspModel::sectionOf (m, spec.sectionTag)
-                                              : NdspModel::childOf (m, spec.sectionTag, c.childTag);
+            auto* node = ModuleControls::nodeOf (m, spec, c.childTag);
             if (node == nullptr)
                 continue;
 
@@ -280,8 +277,7 @@ std::optional<ModuleControls::Control> SlotProcessor::findControl (const String&
     c.childTag = key.upToFirstOccurrenceOf ("/", false, false);
     c.attr = key.fromFirstOccurrenceOf ("/", false, false);
 
-    auto* node = c.childTag.isEmpty() ? NdspModel::sectionOf (*model, spec.sectionTag)
-                                      : NdspModel::childOf (*model, spec.sectionTag, c.childTag);
+    auto* node = ModuleControls::nodeOf (*model, spec, c.childTag);
     if (node == nullptr || ! node->hasAttribute (c.attr))
         return std::nullopt;
 
@@ -294,9 +290,12 @@ void SlotProcessor::setEngaged (bool on)
 {
     if (ModuleTypes::isPedal (spec.role) && bound (spec.effectTag + "Active") != nullptr)
     {
+        // switched inside the plugin, so trails ring out; once they have, the instance goes to sleep (no CPU)
         setBypassed (false);
         if (on != moduleOn)
             setModuleOn (on);
+        sleepCounter = 0;
+        offInside = ! on;
         return;
     }
 
@@ -384,7 +383,65 @@ void SlotProcessor::selectCab (int index)
     if (index == getSelectedCab())
         return;
 
+    // Like the amp channel: the plugin follows its own host parameter if it has one - a state edit alone can be
+    // overruled by the parameter's value, which is why cab changes could go unheard.
+    if (auto* p = bound ("selectedCab"))
+    {
+        const int steps = jmax (2, p->getNumSteps());
+        p->beginChangeGesture();
+        p->setValueNotifyingHost ((float) index / (float) (steps - 1));
+        p->endChangeGesture();
+        if (model != nullptr)
+            model->setAttribute ("selectedCab", index);
+        Logger::writeToLog (spec.plugin.name + ": cab " + String (index + 1) + " via host parameter");
+        return;
+    }
+
     editModel ([index] (XmlElement& m) { m.setAttribute ("selectedCab", index); });
+    Logger::writeToLog (spec.plugin.name + ": cab " + String (index + 1) + " via plugin state (now "
+                        + String (getSelectedCab() + 1) + ")");
+}
+
+void SlotProcessor::adoptModule (const ModuleSpec& newSpec, const MemoryBlock& state)
+{
+    spec = newSpec;
+
+    if (inner != nullptr && state.getSize() > 0)
+        inner->setStateInformation (state.getData(), (int) state.getSize());
+
+    refreshModel();
+    sleepCounter = 0;
+    offInside = false;
+
+    if (model != nullptr)
+        isolateModule (state.getSize() > 0 ? isModuleOn() : true);
+
+    setBypassed (false);
+}
+
+void SlotProcessor::applyPreset (const ValueTree& presetAppModel, bool on)
+{
+    editModel ([&] (XmlElement& m)
+    {
+        NdspModel::applyPreset (m, presetAppModel);
+
+        // the preset's input / output gain becomes the block's own gain (see ChainEngine::importPluginPreset)
+        if (auto* params = NdspModel::parametersOf (m))
+        {
+            if (params->hasAttribute ("inputGain"))  params->setAttribute ("inputGain", 0);
+            if (params->hasAttribute ("outputGain")) params->setAttribute ("outputGain", 0);
+        }
+    });
+
+    isolateModule (on);
+}
+
+double SlotProcessor::tailSecondsForSleep() const
+{
+    const auto t = spec.effectType;
+    if (t == "delay" || t == "reverb")                                   return 8.0;
+    if (t == "chorus" || t == "flanger" || t == "phaser" || t == "tremolo") return 0.5;
+    return 0.2;
 }
 
 void SlotProcessor::setTranspose (int semitones)
@@ -480,7 +537,15 @@ void SlotProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
     buffer.applyGainRamp (0, n, lastIn, gIn);
     lastIn = gIn;
 
-    const float target = (inner == nullptr || bypassed.load()) ? 1.0f : 0.0f;
+    // a pedal switched off inside the plugin sleeps once its tail has rung out
+    bool asleep = false;
+    if (offInside.load())
+    {
+        asleep = sleepCounter.load() >= (int64) (tailSecondsForSleep() * jmax (1.0, getSampleRate()));
+        sleepCounter.fetch_add (n);
+    }
+
+    const float target = (inner == nullptr || bypassed.load() || asleep) ? 1.0f : 0.0f;
 
     if (inner != nullptr && ! (bypassMix >= 1.0f && target >= 1.0f))
     {

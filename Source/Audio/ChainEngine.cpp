@@ -1,6 +1,7 @@
 #include "Audio/ChainEngine.h"
 #include "Audio/Tempo.h"
 #include "Settings/CrashHandler.h"
+#include "Modules/NdspModel.h"
 
 using UpdateKind = AudioProcessorGraph::UpdateKind;
 
@@ -9,6 +10,26 @@ namespace
     String reuseKey (const ModuleSpec& s)
     {
         return s.plugin.fileOrIdentifier + "|" + ModuleTypes::roleName (s.role) + "|" + s.sectionTag + "|" + s.effectTag;
+    }
+
+    /** Any instance of the same plugin can become any of its modules (every block is the whole plugin with all
+        other sections switched off), so instances are reused per plugin. */
+    String pluginKey (const ModuleSpec& s)
+    {
+        return s.plugin.fileOrIdentifier;
+    }
+
+    /** Signal order of pedals inside a Neural DSP plugin (for presets imported from the plugin). */
+    int pedalOrder (const ModuleSpec& s)
+    {
+        static const StringArray pre  { "compressor", "wah", "pitch", "octaver", "boost", "drive", "distortion", "fuzz",
+                                        "chorus", "flanger", "phaser", "tremolo", "delay", "reverb" };
+        static const StringArray post { "eq", "compressor", "chorus", "flanger", "phaser", "tremolo", "pitch", "octaver",
+                                        "delay", "reverb" };
+        const auto& order = s.role == ModuleRole::pre ? pre : post;
+        const int i = order.indexOf (s.effectType);
+        return (s.sectionTag.containsIgnoreCase ("wah") || s.sectionTag.containsIgnoreCase ("comp") ? 0 : 100)
+               + (i >= 0 ? i : 50);
     }
 
     /** Checks one row of a (possibly hypothetical) layout against the rules. */
@@ -95,6 +116,8 @@ ChainEngine::~ChainEngine()
     player.setProcessor (nullptr);
     blocks.clear();
     reusePool.clear();
+    spares.clear();
+    pendingItems.reset();
     graph.clear();
 }
 
@@ -220,6 +243,15 @@ float ChainEngine::getTotalPluginCpu() const
     for (auto& b : blocks)
         total += b.proc->getCpuLoad();
     return total;
+}
+
+int ChainEngine::getNumProcessingBlocks() const
+{
+    int n = 0;
+    for (auto& b : blocks)
+        if (b.proc->isProcessing())
+            ++n;
+    return n;
 }
 
 void ChainEngine::notify (const String& message)
@@ -397,33 +429,53 @@ void ChainEngine::destroyBlock (Block& b)
 
 void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)> place)
 {
-    // 1) reuse an instance of the same module from the previous preset
-    for (auto it = reusePool.begin(); it != reusePool.end(); ++it)
+    auto finishReuse = [this, &item] (Block b)
     {
-        if (it->proc->isPlaceholder() || reuseKey (it->proc->getSpec()) != reuseKey (item.spec))
-            continue;
-
-        Block b = *it;
-        reusePool.erase (it);
-
         auto* proc = b.proc;
-        if (item.state.getSize() > 0)
-            proc->getInner()->setStateInformation (item.state.getData(), (int) item.state.getSize());
+        const bool fresh = item.state.getSize() == 0;
+        const auto it = defaultStates.find (pluginKey (item.spec));
 
-        proc->refreshModel();
-        if (proc->getModel() != nullptr)
-            proc->isolateModule (proc->isModuleOn());
-        proc->setBypassed (false);
+        // a block added from the picker starts from the plugin's defaults, a preset block from its saved state
+        if (fresh && it != defaultStates.end())
+        {
+            proc->adoptModule (item.spec, it->second);
+            if (proc->getModel() != nullptr)
+                proc->isolateModule (true);
+        }
+        else
+        {
+            proc->adoptModule (item.spec, item.state);
+        }
+
+        if (item.preset.isValid())
+            proc->applyPreset (item.preset, item.presetOn);
+
         proc->setInputGainDb (item.inDb);
         proc->setOutputGainDb (item.outDb);
-
         b.id = item.id;
         b.pos = item.pos;
-        place (b);
+        ++loadReused;
+        return b;
+    };
+
+    // 1) an instance picked for this item when the preset load started
+    if (item.reuse && item.reuse->proc != nullptr)
+    {
+        place (finishReuse (*item.reuse));
         return;
     }
 
-    // 2) create a new instance
+    // 2) a spare instance of the same plugin (kept from an earlier preset)
+    for (auto it = spares.begin(); it != spares.end(); ++it)
+        if (! it->proc->isPlaceholder() && pluginKey (it->proc->getSpec()) == pluginKey (item.spec))
+        {
+            Block b = *it;
+            spares.erase (it);
+            place (finishReuse (b));
+            return;
+        }
+
+    // 3) a new instance
     double sr = 48000.0;
     int bs = 512;
 
@@ -455,13 +507,15 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
     }
 
     ++pendingLoads;
+    ++loadNew;
     sendChangeMessage();
 
     const int gen = generation;
     WeakReference<ChainEngine> weakThis (this);
+    const auto t0 = Time::getMillisecondCounterHiRes();
 
     formatManager.createPluginInstanceAsync (item.spec.plugin, sr, bs,
-        [weakThis, gen, item, adopt, place = std::move (place)]
+        [weakThis, gen, item, adopt, t0, place = std::move (place)]
         (std::unique_ptr<AudioPluginInstance> instance, const String& err) mutable
     {
         auto* self = weakThis.get();
@@ -473,6 +527,14 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
 
         if (instance != nullptr)
         {
+            // remember what a fresh instance looks like: reused instances start from it for new blocks
+            if (self->defaultStates.find (pluginKey (item.spec)) == self->defaultStates.end())
+            {
+                MemoryBlock fresh;
+                instance->getStateInformation (fresh);
+                self->defaultStates[pluginKey (item.spec)] = fresh;
+            }
+
             const bool restoring = item.state.getSize() > 0;
             if (restoring)
                 instance->setStateInformation (item.state.getData(), (int) item.state.getSize());
@@ -484,10 +546,13 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
 
             if (proc->getModel() == nullptr)
                 self->notify (item.spec.plugin.name + " uses a state format NeuralChain cannot split - the whole plugin runs in this block");
+            else if (item.preset.isValid())
+                proc->applyPreset (item.preset, item.presetOn);
             else
                 proc->isolateModule (restoring ? proc->isModuleOn() : true);
 
-            Logger::writeToLog ("Loaded module: " + item.spec.title() + " from " + item.spec.plugin.name);
+            Logger::writeToLog ("Loaded module: " + item.spec.title() + " from " + item.spec.plugin.name + " in "
+                                + String (roundToInt (Time::getMillisecondCounterHiRes() - t0)) + " ms");
         }
         else
         {
@@ -501,6 +566,32 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
 
         place (adopt (std::move (proc)));
     });
+}
+
+void ChainEngine::parkSpare (Block b)
+{
+    if (b.proc == nullptr)
+        return;
+
+    if (b.proc->isPlaceholder() || (int) spares.size() >= maxSpares)
+    {
+        destroyBlock (b);
+        return;
+    }
+
+    b.proc->setBypassed (true);    // stays in the graph, unconnected and asleep: no CPU, only memory
+    b.id = 0;
+    spares.push_back (b);
+}
+
+void ChainEngine::setMaxSpareInstances (int n)
+{
+    maxSpares = jlimit (0, 12, n);
+    while ((int) spares.size() > maxSpares)
+    {
+        destroyBlock (spares.front());
+        spares.erase (spares.begin());
+    }
 }
 
 void ChainEngine::placeBlock (Block b)
@@ -520,7 +611,7 @@ void ChainEngine::placeBlock (Block b)
     structureChanged();
 }
 
-void ChainEngine::placeModule (const ModuleSpec& spec, CellPos pos)
+void ChainEngine::placeModule (const ModuleSpec& spec, CellPos pos, std::function<void (SlotProcessor*)> then)
 {
     const auto error = canPlace (spec, pos);
     if (error.isNotEmpty())
@@ -547,7 +638,7 @@ void ChainEngine::placeModule (const ModuleSpec& spec, CellPos pos)
     item.id = nextId++;
 
     const int gen = generation;
-    createModule (item, [this, gen, inheritStomp] (Block b)
+    createModule (item, [this, gen, inheritStomp, then] (Block b)
     {
         if (gen != generation)
             return;
@@ -564,8 +655,68 @@ void ChainEngine::placeModule (const ModuleSpec& spec, CellPos pos)
             stomps[(size_t) sw] = b.id;
 
         rememberEngagedStates();
+        if (b.proc->getSpec().role == ModuleRole::amp)
+            syncLinked (b.proc);
+        else if (auto* amp = linkedAmpOf (b.proc))
+            syncLinked (amp);
         markDirty();
         sendChangeMessage();
+
+        if (then)
+            then (b.proc);
+    });
+}
+
+void ChainEngine::placeRig (const ModuleSpec& amp, const std::optional<ModuleSpec>& cab, const std::optional<ModuleSpec>& eq, CellPos pos)
+{
+    // cab and EQ go right of the amp: into the row's existing cab / EQ cell (replacing it) or the next free cell
+    auto placeAfter = [this] (const ModuleSpec& spec, CellPos after, std::function<void (SlotProcessor*)> then)
+    {
+        int col = -1;
+        for (auto& b : blocks)
+            if (b.pos.path == after.path && b.pos.row == after.row && b.pos.col > after.col && b.proc->getSpec().role == spec.role)
+                col = b.pos.col;
+
+        for (int c = after.col + 1; c < numCols && col < 0; ++c)
+            if (getAt ({ after.path, after.row, c }) == nullptr && canPlace (spec, { after.path, after.row, c }).isEmpty())
+                col = c;
+
+        if (col < 0 || canPlace (spec, { after.path, after.row, col }).isNotEmpty())
+        {
+            notify ("No room for the " + spec.title().toLowerCase() + " after the amp in this row");
+            if (then) then (nullptr);
+            return;
+        }
+
+        placeModule (spec, { after.path, after.row, col }, then);
+    };
+
+    WeakReference<ChainEngine> weak (this);
+    placeModule (amp, pos, [weak, cab, eq, placeAfter] (SlotProcessor* a)
+    {
+        auto* self = weak.get();
+        if (self == nullptr || a == nullptr)
+            return;
+
+        const auto ampPos = self->positionOf (a);
+        if (! ampPos)
+            return;
+
+        auto afterCab = [weak, eq, placeAfter, ampPos] (SlotProcessor* c)
+        {
+            auto* self2 = weak.get();
+            if (self2 == nullptr || ! eq)
+                return;
+            auto from = c != nullptr ? self2->positionOf (c) : std::nullopt;
+            placeAfter (*eq, from ? *from : *ampPos, {});
+        };
+
+        if (cab)
+            placeAfter (*cab, *ampPos, afterCab);
+        else
+        {
+            afterCab (a);
+        }
     });
 }
 
@@ -647,13 +798,19 @@ void ChainEngine::clearChain()
 {
     ++generation;
     pendingLoads = 0;
+    reclaimPending();
+    loadingPreset = false;
 
     for (auto& b : blocks)
-        destroyBlock (b);
+    {
+        if (onSlotAboutToBeRemoved)
+            onSlotAboutToBeRemoved (b.proc);
+        parkSpare (b);
+    }
     blocks.clear();
 
     for (auto& b : reusePool)
-        destroyBlock (b);
+        parkSpare (b);
     reusePool.clear();
 
     path2Enabled = false;
@@ -741,6 +898,56 @@ void ChainEngine::selectVariant (SlotProcessor* p, int index)
     const float prev = (float) p->getSelectedVariant();
     p->selectVariant (index);
     storeValue (id, "@variant", (float) index, prev);
+
+    if (p->getSpec().role == ModuleRole::amp)
+        syncLinked (p);
+
+    sendChangeMessage();
+}
+
+//==============================================================================
+// Amp / cab / EQ link
+
+SlotProcessor* ChainEngine::linkedAmpOf (const SlotProcessor* p) const
+{
+    auto* b = find (p);
+    if (! rigLinked || b == nullptr || ! (p->getSpec().role == ModuleRole::cab || p->getSpec().role == ModuleRole::eq))
+        return nullptr;
+
+    for (auto& o : blocks)
+        if (o.pos.path == b->pos.path && o.pos.row == b->pos.row && o.proc->getSpec().role == ModuleRole::amp
+            && o.proc->getSpec().plugin.fileOrIdentifier == p->getSpec().plugin.fileOrIdentifier)
+            return o.proc;
+
+    return nullptr;
+}
+
+void ChainEngine::syncLinked (SlotProcessor* amp)
+{
+    // Inside a Neural DSP plugin one "selectedAmp" drives the amp, the EQ curve and (on some plugins) the cab
+    // voicing. Split into blocks, each instance has its own copy - the link keeps them on the same channel.
+    if (! rigLinked || amp == nullptr || amp->isPlaceholder())
+        return;
+
+    const int channel = amp->getSelectedVariant();
+    for (auto& b : blocks)
+        if (b.proc != amp && linkedAmpOf (b.proc) == amp && b.proc->getSelectedVariant() != channel && ! b.proc->isPlaceholder())
+            b.proc->selectVariant (channel);
+}
+
+void ChainEngine::syncAllLinked()
+{
+    for (auto& b : blocks)
+        if (b.proc->getSpec().role == ModuleRole::amp)
+            syncLinked (b.proc);
+}
+
+void ChainEngine::setRigLinked (bool on)
+{
+    rigLinked = on;
+    if (on)
+        syncAllLinked();
+    markDirty();
     sendChangeMessage();
 }
 
@@ -826,6 +1033,8 @@ void ChainEngine::applyScene (int index)
 
         p->setControlValues (batch);
     }
+
+    syncAllLinked();
 }
 
 void ChainEngine::selectScene (int index)
@@ -961,6 +1170,7 @@ std::unique_ptr<XmlElement> ChainEngine::createXml() const
     xml->setAttribute ("path2", path2Enabled);
     xml->setAttribute ("scene", currentScene);
     xml->setAttribute ("editScope", editScope == EditScope::thisScene ? "scene" : "all");
+    xml->setAttribute ("rigLinked", rigLinked);
 
     for (int p = 0; p < numPaths; ++p)
     {
@@ -969,6 +1179,7 @@ std::unique_ptr<XmlElement> ChainEngine::createXml() const
         e->setAttribute ("gainDb", (double) pathOut[(size_t) p]->getGainDb());
         e->setAttribute ("laneA", (double) laneGain[(size_t) p][0]->getGainDb());
         e->setAttribute ("laneB", (double) laneGain[(size_t) p][1]->getGainDb());
+        e->setAttribute ("pan", (double) pathOut[(size_t) p]->getPan());
     }
 
     for (auto& b : blocks)
@@ -1039,19 +1250,7 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
     if (version < 2)
         return "This chain was saved by NeuralChain 0.1 (whole-plugin slots) and cannot be opened.";
 
-    // keep the current instances for reuse instead of destroying them
-    ++generation;
-    pendingLoads = 0;
-
-    for (auto& b : blocks)
-    {
-        if (onSlotAboutToBeRemoved)
-            onSlotAboutToBeRemoved (b.proc);
-        reusePool.push_back (b);
-    }
-    blocks.clear();
-    lastAdded = nullptr;
-    resetScenes();
+    beginLoad();
 
     inputs[0]->setGainDb ((float) xml.getDoubleAttribute ("inputGainDb", 0.0));
     inputs[0]->setInputMode (xml.getIntAttribute ("inputMode", StageProcessor::stereo));
@@ -1062,6 +1261,7 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
     transpose = xml.getIntAttribute ("transpose", 0);
     path2Enabled = xml.getBoolAttribute ("path2", false);
     editScope = xml.getStringAttribute ("editScope", "scene") == "all" ? EditScope::allScenes : EditScope::thisScene;
+    rigLinked = xml.getBoolAttribute ("rigLinked", true);
     if (xml.hasAttribute ("bpm") && ! Tempo::get().isFromMidiClock())
         Tempo::get().setBpm (xml.getDoubleAttribute ("bpm", 120.0));
 
@@ -1073,6 +1273,7 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
             pathOut[(size_t) p]->setGainDb ((float) e->getDoubleAttribute ("gainDb", 0.0));
             laneGain[(size_t) p][0]->setGainDb ((float) e->getDoubleAttribute ("laneA", -3.0));
             laneGain[(size_t) p][1]->setGainDb ((float) e->getDoubleAttribute ("laneB", -3.0));
+            pathOut[(size_t) p]->setPan ((float) e->getDoubleAttribute ("pan", 0.0));
         }
     }
 
@@ -1150,11 +1351,185 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
                 stomps[(size_t) sw++] = item.id;
     }
 
+    startLoad (items);
+    return {};
+}
+
+String ChainEngine::importPluginPreset (const File& file, const std::vector<ModuleSpec>& modules)
+{
+    auto preset = NdspModel::readPresetFile (file);
+    if (! preset)
+        return "Could not read the preset " + file.getFileName();
+
+    const auto& app = preset->appModel;
+    std::vector<ModuleSpec> pre, core, post;
+
+    for (auto& m : modules)
+    {
+        if (! NdspModel::isActiveInPreset (app, m.sectionTag, ModuleTypes::isPedal (m.role) ? m.effectTag : String()))
+            continue;
+
+        if (m.role == ModuleRole::pre)       pre.push_back (m);
+        else if (m.role == ModuleRole::post) post.push_back (m);
+        else                                 core.push_back (m);
+    }
+
+    if (pre.empty() && core.empty() && post.empty())
+        return "The preset " + preset->name + " has nothing switched on that NeuralChain can split into blocks";
+
+    auto byPedalOrder = [] (const ModuleSpec& a, const ModuleSpec& b) { return pedalOrder (a) < pedalOrder (b); };
+    std::stable_sort (pre.begin(), pre.end(), byPedalOrder);
+    std::stable_sort (post.begin(), post.end(), byPedalOrder);
+    std::stable_sort (core.begin(), core.end(), [] (const ModuleSpec& a, const ModuleSpec& b) { return (int) a.role < (int) b.role; });
+
+    std::vector<ModuleSpec> row;
+    for (auto* list : { &pre, &core, &post })
+        row.insert (row.end(), list->begin(), list->end());
+
+    StringArray left;
+    while ((int) row.size() > numCols)
+    {
+        // drop pre pedals from the front first, then post pedals from the end (the amp, cab and EQ stay)
+        auto it = std::find_if (row.begin(), row.end(), [] (auto& m) { return m.role == ModuleRole::pre; });
+        if (it == row.end())
+            it = std::prev (row.end());
+        left.add (it->title());
+        row.erase (it);
+    }
+
+    beginLoad();
+    path2Enabled = false;
+
+    // globals of the preset: gate, transpose (the doubler stays on the amp block)
+    inputs[0]->setGateEnabled ((bool) NdspModel::presetGlobal (app, "gateActive", true));
+    inputs[0]->setGateThresholdDb ((float) (double) NdspModel::presetGlobal (app, "gateThreshold", -60.0));
+    transpose = jlimit (-24, 24, (int) NdspModel::presetGlobal (app, "transpose", 0));
+
+    auto items = std::make_shared<std::vector<LoadItem>>();
+    nextId = 1;
+    for (size_t i = 0; i < row.size(); ++i)
+    {
+        LoadItem item;
+        item.spec = row[i];
+        item.id = nextId++;
+        item.pos = { 0, 0, (int) i };
+        item.preset = app;
+        item.presetOn = true;
+        items->push_back (std::move (item));
+    }
+
+    items->front().inDb = (float) (double) NdspModel::presetGlobal (app, "inputGain", 0.0);
+    items->back().outDb = (float) (double) NdspModel::presetGlobal (app, "outputGain", 0.0);
+
+    int sw = 0;
+    for (auto& item : *items)
+        if (ModuleTypes::isPedal (item.spec.role) && sw < numStomps)
+            stomps[(size_t) sw++] = item.id;
+
+    if (! left.isEmpty())
+        notify ("Only " + String (numCols) + " blocks fit in a row - left out: " + left.joinIntoString (", "));
+
+    dirtyAfterLoad = true;   // an imported preset is not saved yet
+    startLoad (items);
+    return {};
+}
+
+void ChainEngine::beginLoad()
+{
+    // keep the current instances for reuse instead of destroying them
+    ++generation;
+    pendingLoads = 0;
+    reclaimPending();
+
+    for (auto& b : blocks)
+    {
+        if (onSlotAboutToBeRemoved)
+            onSlotAboutToBeRemoved (b.proc);
+        reusePool.push_back (b);
+    }
+    blocks.clear();
+    lastAdded = nullptr;
+    resetScenes();
+
+    loadingPreset = true;
+    loadStartMs = Time::getMillisecondCounterHiRes();
+    loadNew = loadReused = loadDone = loadTotal = 0;
+}
+
+void ChainEngine::assignReuse (std::vector<LoadItem>& items)
+{
+    // pass 1: the same module of the same plugin (only its state changes)
+    for (auto& item : items)
+        for (auto it = reusePool.begin(); it != reusePool.end(); ++it)
+            if (! it->proc->isPlaceholder() && reuseKey (it->proc->getSpec()) == reuseKey (item.spec))
+            {
+                item.reuse = *it;
+                reusePool.erase (it);
+                break;
+            }
+
+    // pass 2: any instance of the same plugin, then spares of the same plugin
+    for (auto* pool : { &reusePool, &spares })
+        for (auto& item : items)
+        {
+            if (item.reuse)
+                continue;
+
+            for (auto it = pool->begin(); it != pool->end(); ++it)
+                if (! it->proc->isPlaceholder() && pluginKey (it->proc->getSpec()) == pluginKey (item.spec))
+                {
+                    item.reuse = *it;
+                    pool->erase (it);
+                    break;
+                }
+        }
+}
+
+void ChainEngine::reclaimPending()
+{
+    if (pendingItems == nullptr)
+        return;
+
+    for (auto& item : *pendingItems)
+        if (item.reuse && item.reuse->proc != nullptr)
+            reusePool.push_back (*item.reuse);
+
+    pendingItems.reset();
+}
+
+void ChainEngine::startLoad (std::shared_ptr<std::vector<LoadItem>> items)
+{
+    assignReuse (*items);
+    pendingItems = items;
+    loadTotal = (int) items->size();
     sendChangeMessage();
 
-    // one after another (plugins are created on the message thread anyway); finishes when all are placed
+    // One after another: VST3 plugins must be created on the message thread, so creating them "in parallel" would
+    // not be faster. What makes a preset change fast is reuse - see assignReuse.
     loadNext (items, 0, generation);
-    return {};
+}
+
+void ChainEngine::finishLoad()
+{
+    pendingItems.reset();
+
+    for (auto& b : reusePool)
+        parkSpare (b);
+    reusePool.clear();
+
+    rememberEngagedStates();
+    applyScene (currentScene);
+    lastAdded = nullptr;
+    structureChanged();
+    dirty = dirtyAfterLoad;
+    dirtyAfterLoad = false;
+    loadingPreset = false;
+
+    const double secs = (Time::getMillisecondCounterHiRes() - loadStartMs) / 1000.0;
+    lastLoadReport = String (secs, 2) + " s - " + String (loadReused) + " reused, " + String (loadNew) + " new"
+                   + (spares.empty() ? String() : ", " + String ((int) spares.size()) + " spare");
+    Logger::writeToLog ("Preset loaded in " + lastLoadReport);
+    sendChangeMessage();
 }
 
 void ChainEngine::loadNext (std::shared_ptr<std::vector<LoadItem>> items, size_t index, int gen)
@@ -1164,25 +1539,23 @@ void ChainEngine::loadNext (std::shared_ptr<std::vector<LoadItem>> items, size_t
 
     if (index >= items->size())
     {
-        for (auto& b : reusePool)
-            destroyBlock (b);
-        reusePool.clear();
-
-        rememberEngagedStates();
-        applyScene (currentScene);
-        lastAdded = nullptr;
-        structureChanged();
-        dirty = false;
-        sendChangeMessage();
+        finishLoad();
         return;
     }
 
-    createModule ((*items)[index], [this, items, index, gen] (Block b)
+    auto item = (*items)[index];
+    (*items)[index].reuse.reset();   // handed over (an interrupted load must not reclaim it twice)
+
+    createModule (item, [this, items, index, gen] (Block b)
     {
         if (gen != generation)
+        {
+            parkSpare (b);
             return;
+        }
 
         blocks.push_back (b);
+        ++loadDone;
         structureChanged();
 
         WeakReference<ChainEngine> weak (this);

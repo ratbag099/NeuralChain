@@ -1,3 +1,4 @@
+#include "Settings/AppSettings.h"
 #include "UI/Panels.h"
 
 DrawerFrame::DrawerFrame()
@@ -621,12 +622,29 @@ AudioPanel::AudioPanel (AudioDeviceManager& dm, ChainEngine& e)
                       [this] (double v) { engine.setPathGainDb (1, (float) v); }, db);
     refPitch = knob ("Tuner reference", 430.0, 450.0, 440.0, [] { return (double) Tuner::get().getReferenceHz(); },
                      [] (double v) { Tuner::get().setReferenceHz ((float) v); }, [] (double v) { return "A = " + String (v, 0) + " Hz"; });
+
+    auto panText = [] (double v)
+    {
+        const int pct = roundToInt (std::abs (v) * 100.0);
+        return pct == 0 ? String ("Centre") : (v < 0.0 ? "L " : "R ") + String (pct);
+    };
+    pan1 = knob ("Input 1 pan", -1.0, 1.0, 0.0, [this] { return (double) engine.getPathPan (0); },
+                 [this] (double v) { engine.setPathPan (0, (float) v); }, panText);
+    pan2 = knob ("Input 2 pan", -1.0, 1.0, 0.0, [this] { return (double) engine.getPathPan (1); },
+                 [this] (double v) { engine.setPathPan (1, (float) v); }, panText);
+    sparesKnob = knob ("Spare instances", 0.0, 8.0, 3.0, [this] { return (double) engine.getMaxSpareInstances(); },
+                       [this] (double v)
+                       {
+                           engine.setMaxSpareInstances (roundToInt (v));
+                           AppSettings::get().setValue ("spareInstances", roundToInt (v));
+                       },
+                       [] (double v) { const int n = roundToInt (v); return n == 0 ? String ("none") : String (n) + " kept loaded"; });
     startTimerHz (5);
 }
 
 void AudioPanel::timerCallback()
 {
-    for (auto* k : { inGain.get(), path2Gain.get(), refPitch.get() })
+    for (auto* k : { inGain.get(), path2Gain.get(), refPitch.get(), pan1.get(), pan2.get(), sparesKnob.get() })
         k->refresh();
 }
 
@@ -642,7 +660,13 @@ void AudioPanel::resized()
     inGain->setBounds (row.removeFromLeft (220));
     path2Gain->setBounds (row.removeFromLeft (240));
     r.removeFromTop (10);
-    refPitch->setBounds (r.removeFromTop (64).removeFromLeft (240));
+    row = r.removeFromTop (64);
+    pan1->setBounds (row.removeFromLeft (220));
+    pan2->setBounds (row.removeFromLeft (240));
+    r.removeFromTop (10);
+    row = r.removeFromTop (64);
+    refPitch->setBounds (row.removeFromLeft (220));
+    sparesKnob->setBounds (row.removeFromLeft (260));
 }
 
 void AudioPanel::paint (Graphics& g)
@@ -653,7 +677,9 @@ void AudioPanel::paint (Graphics& g)
     g.drawText ("GUITAR INPUT (INPUT 1 PATH)", r.removeFromTop (30), Justification::centredLeft);
 
     g.setFont (Theme::font (14.0f));
-    g.drawFittedText ("INPUT 2 PATH always uses the interface's second input. Smaller buffers = lower latency but more CPU; "
-                      "if you hear dropouts, raise the buffer size.",
-                      r.withTrimmedTop (230), Justification::topLeft, 5);
+    g.setFont (Theme::font (15.0f));
+    g.drawFittedText ("Pan the two inputs apart for a stereo rig (also: tap OUT on the grid). Spare instances stay loaded "
+                      "after a preset change - asleep, no CPU, only memory - so the next preset loads faster. "
+                      "If you hear dropouts, raise the buffer size.",
+                      r.withTrimmedTop (300), Justification::topLeft, 5, 1.0f);
 }

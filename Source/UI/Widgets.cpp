@@ -258,3 +258,62 @@ void drawFittedLine (Graphics& g, const String& text, Rectangle<float> r, Justif
     g.setFont (f);
     g.drawText (text, r, j, true);
 }
+
+//==============================================================================
+ConfirmBox::ConfirmBox (const String& t, const String& m, const String& okText, bool danger, std::function<void()> ok)
+    : title (t), message (m), onOk (std::move (ok)), okButton (okText, false, danger ? Theme::danger : Theme::accent)
+{
+    okButton.setFilled (true);
+    okButton.setFontSize (20.0f);
+    cancelButton.setFontSize (20.0f);
+    okButton.onClick = [this] { finish (true); };
+    cancelButton.onClick = [this] { finish (false); };
+    addAndMakeVisible (okButton);
+    addAndMakeVisible (cancelButton);
+}
+
+Rectangle<int> ConfirmBox::cardArea() const
+{
+    return getLocalBounds().withSizeKeepingCentre (jmin (640, getWidth() - 40), 300);
+}
+
+void ConfirmBox::resized()
+{
+    auto r = cardArea().reduced (28, 24).removeFromBottom (68);
+    const int w = (r.getWidth() - 16) / 2;
+    cancelButton.setBounds (r.removeFromLeft (w));
+    r.removeFromLeft (16);
+    okButton.setBounds (r);
+}
+
+void ConfirmBox::paint (Graphics& g)
+{
+    g.fillAll (Colours::black.withAlpha (0.6f));
+    auto card = cardArea().toFloat();
+    g.setColour (Theme::panel);
+    g.fillRoundedRectangle (card, 20.0f);
+    g.setColour (Theme::outline2);
+    g.drawRoundedRectangle (card.reduced (0.5f), 20.0f, 1.0f);
+
+    auto inner = card.reduced (28.0f, 24.0f);
+    drawFittedLine (g, title, inner.removeFromTop (40.0f), Justification::centredLeft, Theme::display (30.0f), Theme::text);
+    inner.removeFromTop (10.0f);
+    inner.removeFromBottom (84.0f);
+    g.setColour (Theme::dim2);
+    g.setFont (Theme::font (19.0f));
+    g.drawFittedText (message, inner.toNearestInt(), Justification::topLeft, 4, 1.0f);
+}
+
+void ConfirmBox::mouseUp (const MouseEvent& e)
+{
+    if (e.mouseWasClicked() && ! cardArea().contains (e.getPosition()))
+        finish (false);
+}
+
+void ConfirmBox::finish (bool ok)
+{
+    auto callback = ok ? onOk : std::function<void()>();
+    auto dismiss = onDismiss;
+    if (dismiss) dismiss();          // may delete this
+    if (callback) callback();
+}

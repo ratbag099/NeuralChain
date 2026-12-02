@@ -50,12 +50,31 @@ namespace
     }
 }
 
-AppView::AppView (ChainEngine& e, ModuleCatalog& catalog, PluginScanner& scanner, KnownPluginList& known,
+static std::unique_ptr<KnobComponent> panKnob (const String& name, std::function<double()> get, std::function<void (double)> set)
+{
+    KnobComponent::Config c;
+    c.name = name;
+    c.min = -1.0; c.max = 1.0; c.defaultValue = 0.0; c.interval = 0.01;
+    c.get = std::move (get);
+    c.set = set;
+    c.commit = set;
+    c.textFor = [] (double v)
+    {
+        const int pct = roundToInt (std::abs (v) * 100.0);
+        return pct == 0 ? String ("Centre") : (v < 0.0 ? "L " : "R ") + String (pct);
+    };
+    c.labelRight = true;
+    c.labelSize = 14.0f;
+    c.valueSize = 22.0f;
+    return std::make_unique<KnobComponent> (c);
+}
+
+AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, KnownPluginList& known,
                   AudioDeviceManager& dm, FootController& f, PresetLibrary& lib)
-    : engine (e), foot (f), library (lib),
+    : engine (e), catalog (cat), foot (f), library (lib),
       header (e), grid (e), gear (e), footer (e, f),
-      editor (e), picker (e, catalog),
-      pluginsPanel (known, scanner, catalog), paramsPanel (e), midiPanel (f, e), audioPanel (dm, e)
+      editor (e), picker (e, cat), pluginPresetsPanel (cat),
+      pluginsPanel (known, scanner, cat), paramsPanel (e), midiPanel (f, e), audioPanel (dm, e)
 {
     addAndMakeVisible (header);
     addAndMakeVisible (grid);
@@ -91,6 +110,7 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& catalog, PluginScanner& scanner
     footer.onDrawer = [this] (int d) { toggleDrawer (d); };
     footer.onFullscreen = [this] { if (onFullscreen) onFullscreen(); };
     footer.onMaster = [this] { showMasterBox(); };
+    footer.onCpu = [this] { showCpuBox(); };
 
     // --- grid / gear
     grid.onOpenBlock = [this] (SlotProcessor* s) { openEditor (s); };
@@ -125,6 +145,11 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& catalog, PluginScanner& scanner
     presetsPanel.onLoad = [this] (int i) { if (onLoadPreset) onLoadPreset (i); };
     presetsPanel.onSaveHere = [this] (int i) { if (onSavePresetAt) onSavePresetAt (i); };
     presetsPanel.onDelete = [this] (int i) { if (onDeletePreset) onDeletePreset (i); };
+    presetsPanel.onPluginPresets = [this] { toggleDrawer (pluginPresetsDrawer); };
+    pluginPresetsPanel.onPick = [this] (const PluginPresets::Entry& entry, const String& plugin)
+    {
+        if (onImportPluginPreset) onImportPluginPreset (entry, plugin);
+    };
 
     backdrop.onClick = [this] { closeOverlays(); };
     addChildComponent (backdrop);
@@ -286,6 +311,7 @@ void AppView::toggleDrawer (int index)
         case pluginsDrawer:  content = &pluginsPanel; title = "PLUGINS"; break;
         case midiDrawer:     content = &midiPanel;    title = "MIDI  /  FOOT CONTROLLER"; break;
         case audioDrawer:    content = &audioPanel;   title = "AUDIO"; break;
+        case pluginPresetsDrawer: content = &pluginPresetsPanel; title = "PLUGIN PRESETS  (tap one to build the chain from it)"; break;
         case paramsDrawer:   content = &paramsPanel;  title = paramsPanel.getSlot() != nullptr ? "ALL PARAMETERS" + dot + paramsPanel.getSlot()->getSpec().title() : String ("PARAMETERS"); break;
         default: break;
     }
@@ -295,15 +321,34 @@ void AppView::toggleDrawer (int index)
     backdrop.toFront (false);
     drawer.setVisible (true);
     drawer.toFront (false);
-    footer.setActiveDrawer (index < 4 ? index : -1);
+    footer.setActiveDrawer (index < 4 ? index : (index == pluginPresetsDrawer ? (int) presetsDrawer : -1));
     if (index == presetsDrawer)
         presetsPanel.refresh();
+    if (index == pluginPresetsDrawer)
+        pluginPresetsPanel.refresh();
     resized();
+}
+
+void AppView::confirm (const String& title, const String& message, const String& okText, bool danger, std::function<void()> onOk)
+{
+    confirmBox = std::make_unique<ConfirmBox> (title, message, okText, danger, std::move (onOk));
+    confirmBox->onDismiss = [safe = SafePointer<AppView> (this)]
+    {
+        if (safe == nullptr || safe->confirmBox == nullptr)
+            return;
+        safe->confirmBox->setVisible (false);
+        MessageManager::callAsync ([safe] { if (safe != nullptr) safe->confirmBox.reset(); });
+    };
+    addAndMakeVisible (*confirmBox);
+    confirmBox->setBounds (getLocalBounds());
+    confirmBox->toFront (true);
 }
 
 bool AppView::closeOverlays()
 {
     bool any = false;
+
+    if (confirmBox != nullptr && confirmBox->isVisible()) { confirmBox->setVisible (false); confirmBox.reset(); return true; }
 
     if (tuner.isVisible())  { toggleTuner(); any = true; }
     if (openDrawer >= 0)    { toggleDrawer (openDrawer); any = true; }
@@ -348,7 +393,7 @@ void AppView::showBlockMenu (SlotProcessor* s)
     m.addSeparator();
     m.addItem (5, "Remove");
 
-    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (44),
+    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (Theme::menuItemHeight),
                      [safe = SafePointer<AppView> (this), s, p = *pos, other] (int r)
     {
         if (safe == nullptr || ! safe->engine.contains (s) || r == 0)
@@ -365,7 +410,13 @@ void AppView::showBlockMenu (SlotProcessor* s)
         else if (r == 2)  safe->openEditor (s);
         else if (r == 3)  safe->showPicker (p, s);
         else if (r == 4)  { if (safe->onOpenPluginWindow) safe->onOpenPluginWindow (s); }
-        else if (r == 5)  eng.removeModule (s);
+        else if (r == 5)
+        {
+            safe->confirm ("Remove " + s->getSpec().title() + "?",
+                           s->getSpec().title() + " (" + s->getSpec().sourceName() + ") and its scene settings, stomp switch and "
+                           "expression mappings are removed from this preset.",
+                           "REMOVE", true, [safe, s] { if (safe != nullptr && safe->engine.contains (s)) safe->engine.removeModule (s); });
+        }
         else if (r == 10) move (other);
         else if (r == 11) move ({ p.path, p.row, p.col - 1 });
         else if (r == 12) move ({ p.path, p.row, p.col + 1 });
@@ -382,7 +433,7 @@ void AppView::showStompMenu (SlotProcessor* s)
         m.addItem (1 + i, "Stomp switch " + String (i + 1), true, current == i);
     m.addItem (99, "None", true, current < 0);
 
-    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (44),
+    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (Theme::menuItemHeight),
                      [safe = SafePointer<AppView> (this), s] (int r)
     {
         if (safe == nullptr || ! safe->engine.contains (s) || r == 0)
@@ -427,7 +478,7 @@ void AppView::showSwitchMenu (int sw)
         return;
     }
 
-    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (44),
+    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (Theme::menuItemHeight),
                      [safe = SafePointer<AppView> (this), sw] (int r)
     {
         if (safe == nullptr || r == 0)
@@ -469,10 +520,17 @@ void AppView::showMixBox (int path)
 {
     auto box = std::make_unique<KnobBox>();
     auto* e = &engine;
-    box->add (dbKnob ("Main row (A)", -48.0, 12.0, [e, path] { return (double) e->getLaneGainDb (path, 0); },
-                      [e, path] (double v) { e->setLaneGainDb (path, 0, (float) v); }));
-    box->add (dbKnob ("Lane (B)", -48.0, 12.0, [e, path] { return (double) e->getLaneGainDb (path, 1); },
-                      [e, path] (double v) { e->setLaneGainDb (path, 1, (float) v); }));
+    if (engine.getLane (path).active)
+    {
+        box->add (dbKnob ("Main row (A)", -48.0, 12.0, [e, path] { return (double) e->getLaneGainDb (path, 0); },
+                          [e, path] (double v) { e->setLaneGainDb (path, 0, (float) v); }));
+        box->add (dbKnob ("Lane (B)", -48.0, 12.0, [e, path] { return (double) e->getLaneGainDb (path, 1); },
+                          [e, path] (double v) { e->setLaneGainDb (path, 1, (float) v); }));
+    }
+    box->add (dbKnob ("Output " + String (path + 1), -48.0, 12.0, [e, path] { return (double) e->getPathGainDb (path); },
+                      [e, path] (double v) { e->setPathGainDb (path, (float) v); }));
+    box->add (panKnob ("Pan " + String (path + 1), [e, path] { return (double) e->getPathPan (path); },
+                       [e, path] (double v) { e->setPathPan (path, (float) v); }));
     box->start();
     CallOutBox::launchAsynchronously (std::move (box), grid.getScreenBounds().withHeight (grid.getHeight() / 2)
                                                           .translated (0, grid.getHeight() / 2).withSizeKeepingCentre (200, 40), nullptr);
@@ -491,6 +549,58 @@ void AppView::showMasterBox()
     box->addButton (std::move (mute));
     box->start();
     CallOutBox::launchAsynchronously (std::move (box), footer.getScreenBounds().withHeight (60).withSizeKeepingCentre (200, 40), nullptr);
+}
+
+namespace
+{
+    /** Where the CPU goes: the audio callback, each block, the last preset load. */
+    class CpuBox final : public Component, private Timer
+    {
+    public:
+        explicit CpuBox (ChainEngine& e) : engine (e)
+        {
+            setSize (520, 150 + 34 * jmin (10, engine.getNumSlots()));
+            startTimerHz (4);
+        }
+
+        void paint (Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (22.0f, 16.0f);
+            auto line = [&] (const String& left, const String& right, Colour c, float size, bool bold)
+            {
+                auto l = r.removeFromTop (size + 14.0f);
+                drawFittedLine (g, left, l, Justification::centredLeft, Theme::font (size, bold), c);
+                drawFittedLine (g, right, l, Justification::centredRight, Theme::font (size, true), c);
+            };
+
+            line ("Audio processing (whole app)", String (roundToInt (engine.getAudioCpu() * 100.0f)) + " %", Theme::text, 20.0f, true);
+            line ("Blocks processing now", String (engine.getNumProcessingBlocks()) + " of " + String (engine.getNumSlots())
+                    + (engine.getNumSpareInstances() > 0 ? "  (+" + String (engine.getNumSpareInstances()) + " spare, asleep)" : String()),
+                  Theme::dim2, 16.0f, false);
+            line ("Last preset load", engine.getLastLoadReport().isEmpty() ? String ("-") : engine.getLastLoadReport(), Theme::dim2, 16.0f, false);
+            r.removeFromTop (6.0f);
+
+            int n = 0;
+            for (auto* s : engine.getAllInOrder())
+            {
+                if (++n > 10) break;
+                const float load = s->getCpuLoad() * 100.0f;
+                line (s->getSpec().title() + "  " + s->getSpec().sourceName(),
+                      s->isProcessing() ? String (load, 1) + " %" : String ("off - asleep"),
+                      s->isProcessing() ? Theme::text2 : Theme::faint, 16.0f, false);
+            }
+        }
+
+    private:
+        void timerCallback() override { repaint(); }
+        ChainEngine& engine;
+    };
+}
+
+void AppView::showCpuBox()
+{
+    CallOutBox::launchAsynchronously (std::make_unique<CpuBox> (engine),
+                                      footer.getScreenBounds().withHeight (60).withSizeKeepingCentre (200, 40), nullptr);
 }
 
 //==============================================================================
@@ -521,6 +631,8 @@ void AppView::resized()
 
     backdrop.setBounds (0, 0, getWidth(), getHeight() - FooterBar::height);
     drawer.setBounds (overlay.reduced (16, 10));
+    if (confirmBox != nullptr)
+        confirmBox->setBounds (getLocalBounds());
 }
 
 void AppView::paint (Graphics& g)

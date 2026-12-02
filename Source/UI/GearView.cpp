@@ -463,7 +463,8 @@ GearView::GearView (ChainEngine& e) : engine (e)
     for (auto* v : { &view1, &view2 })
     {
         v->setScrollBarsShown (false, true, false, true);
-        v->setScrollBarThickness (8);
+        v->setScrollBarThickness (10);
+        v->setScrollOnDragMode (Viewport::ScrollOnDragMode::all);   // swipe the row of gear (knobs ignore it)
         addAndMakeVisible (*v);
     }
 

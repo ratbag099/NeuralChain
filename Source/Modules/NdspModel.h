@@ -67,8 +67,9 @@ namespace NdspModel
     XmlElement* sectionOf (XmlElement& appModel, const String& sectionTag);
     XmlElement* childOf (XmlElement& appModel, const String& sectionTag, const String& childTag);
 
-    /** Switches everything off except the module (which is set on/off), disables the plugin's own gate and doubler
-        (NeuralChain has one global gate) and sets transpose. Returns false if the module was not found. */
+    /** Switches everything off except the module (which is set on/off), disables the plugin's own gate (NeuralChain
+        has one global gate) and sets transpose. The plugin's doubler is kept on amp modules (it is the amp block's
+        "Doubler" switch) and switched off everywhere else. Returns false if the module was not found. */
     bool isolate (XmlElement& appModel, const ModuleSpec&, bool moduleOn, int transposeSemitones);
 
     bool isModuleOn (XmlElement& appModel, const ModuleSpec&);
@@ -84,6 +85,29 @@ namespace NdspModel
     int cabCount (XmlElement& appModel, const String& cabSectionTag);
 
     bool isBooleanValue (const String& v);
+
+    //==============================================================================
+    // Neural DSP preset files (C:\ProgramData\Neural DSP\<plugin>\...\<name>.xml): a JUCE ValueTree in binary form,
+    //     <plugin-id> @version @name  /  appModel @selectedAmp  /  subModels / parameters ... (same layout as the state)
+
+    struct PresetFile
+    {
+        String name;
+        ValueTree appModel;
+    };
+
+    std::optional<PresetFile> readPresetFile (const File&);
+
+    /** Copies every value of a preset's appModel into a state model (matching nodes by tag). Booleans are written
+        as "true" / "false" like the plugin's own state. Leaves out meters, MIDI maps and the preset info. */
+    void applyPreset (XmlElement& appModel, const ValueTree& presetAppModel);
+
+    /** Section / pedal of a preset that is switched on ("sectionActive" and the pedal's "<tag>Active"). */
+    bool isActiveInPreset (const ValueTree& presetAppModel, const String& sectionTag, const String& effectTag);
+    /** The preset's amp channel (appModel@selectedAmp). */
+    int presetSelectedAmp (const ValueTree& presetAppModel);
+    /** A value of the preset's global "parameters" node (gateActive, gateThreshold, transpose, inputGain ...). */
+    var presetGlobal (const ValueTree& presetAppModel, const Identifier& name, const var& fallback);
     /** "cleanAmp" -> "Clean", "leadEQ" -> "Lead", "EQ" -> "EQ" */
     String variantTitle (const String& variantTag);
 }

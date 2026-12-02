@@ -7,12 +7,19 @@ namespace ModuleControls
 {
     struct Control
     {
-        String childTag;      // pedal / amp variant / EQ variant node; empty = attribute of the section (cab)
+        String childTag;      // pedal / amp variant / EQ variant node; empty = attribute of the section (cab);
+                              // globalTag = the plugin's global "parameters" node (doubler)
         String attr;          // state attribute, e.g. "overdriveDrive"
         String label;         // "Drive"
         bool isToggle = false;
         int priority = 1000;  // panel order: lower = further left / more important
     };
+
+    /** childTag of controls in the plugin's global parameters node. */
+    inline const String globalTag { "@params" };
+
+    /** The state node a control lives in. */
+    XmlElement* nodeOf (XmlElement& appModel, const ModuleSpec&, const String& childTag);
 
     /** All controls of the module, in panel order. Uses the selected amp / EQ variant. */
     std::vector<Control> list (XmlElement& appModel, const ModuleSpec&);

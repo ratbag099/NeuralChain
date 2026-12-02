@@ -8,6 +8,7 @@
 #include "UI/GridView.h"
 #include "UI/HeaderFooter.h"
 #include "UI/Panels.h"
+#include "UI/PluginPresetsPanel.h"
 #include "UI/TunerView.h"
 
 /** Everything the user sees, laid out on a 1200 x 800 design surface (MainComponent scales it uniformly):
@@ -37,6 +38,7 @@ public:
     void refreshPresets()                           { presetsPanel.refresh(); }
 
     void toggleDrawer (int index);
+    void showPluginPresets()                        { if (openDrawer != pluginPresetsDrawer) toggleDrawer (pluginPresetsDrawer); }
     bool closeOverlays();                           // returns true if something was open
     void toggleTuner();
     bool isTunerOpen() const                        { return tuner.isVisible(); }
@@ -44,16 +46,20 @@ public:
     void showPicker (CellPos, SlotProcessor* current);
     void setGearView (bool);
 
+    /** Touch-friendly yes / no question over everything. */
+    void confirm (const String& title, const String& message, const String& okText, bool danger, std::function<void()> onOk);
+
     std::function<void()> onMenu, onPrevPreset, onNextPreset, onFullscreen;
     std::function<void (int)> onLoadPreset, onSavePresetAt, onDeletePreset;
     std::function<void (SlotProcessor*)> onOpenPluginWindow;
+    std::function<void (const PluginPresets::Entry&, const String& pluginName)> onImportPluginPreset;
 
     void resized() override;
     void paint (Graphics&) override;
     void paintOverChildren (Graphics&) override;
 
 private:
-    enum DrawerIndex { presetsDrawer = 0, pluginsDrawer, midiDrawer, audioDrawer, paramsDrawer };
+    enum DrawerIndex { presetsDrawer = 0, pluginsDrawer, midiDrawer, audioDrawer, paramsDrawer, pluginPresetsDrawer };
 
     struct Backdrop final : public Component
     {
@@ -69,11 +75,13 @@ private:
     void showSwitchMenu (int sw);
     void showMixBox (int path);
     void showMasterBox();
+    void showCpuBox();
     void updateToolbar();
     int currentPath() const                         { return pathTabs.isVisible() ? pathTabs.getSelected() : 0; }
     Rectangle<int> contentArea() const;
 
     ChainEngine& engine;
+    ModuleCatalog& catalog;
     FootController& foot;
     PresetLibrary& library;
 
@@ -91,11 +99,13 @@ private:
     Backdrop backdrop;
     DrawerFrame drawer;
     PresetsPanel presetsPanel;
+    PluginPresetsPanel pluginPresetsPanel;
     PluginsPanel pluginsPanel;
     ModuleParamsPanel paramsPanel;
     MidiPanel midiPanel;
     AudioPanel audioPanel;
 
+    std::unique_ptr<ConfirmBox> confirmBox;
     int openDrawer = -1;
     bool tunerMutedMaster = false;
     String message, status;

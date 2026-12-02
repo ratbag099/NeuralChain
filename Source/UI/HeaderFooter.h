@@ -70,7 +70,7 @@ public:
     void setActiveDrawer (int drawerOrMinusOne);
 
     std::function<void (int)> onDrawer;
-    std::function<void()> onFullscreen, onMaster;
+    std::function<void()> onFullscreen, onMaster, onCpu;
 
     void resized() override;
     void paint (Graphics&) override;
@@ -87,6 +87,7 @@ private:
     OwnedArray<BarButton> drawerButtons;
     BarButton fullscreenButton { {} };
     OwnedArray<FootswitchButton> switches;
-    Rectangle<int> masterArea;
+    Rectangle<int> masterArea, cpuArea;
     float meter[2] = { 0.0f, 0.0f };
+    float cpu = 0.0f;
 };

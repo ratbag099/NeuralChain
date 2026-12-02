@@ -36,6 +36,7 @@ public:
     std::function<String (int)> getName;            // "" = empty slot
     std::function<int()> getCurrent;
     std::function<void (int)> onLoad, onSaveHere, onDelete;
+    std::function<void()> onPluginPresets;
 
     void refresh();
     void resized() override;
@@ -44,6 +45,7 @@ public:
 private:
     class Slot;
     SegmentedControl action { { "TAP TO LOAD", "SAVE HERE", "DELETE" } };
+    BarButton pluginPresetsButton { "FROM PLUGIN PRESETS" };
     struct Holder final : public Component { void paint (Graphics&) override; };
 
     Viewport view;

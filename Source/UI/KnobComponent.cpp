@@ -289,7 +289,7 @@ void KnobComponent::showContextMenu()
     if (m.getNumItems() == 0)
         return;
 
-    m.showMenuAsync (PopupMenu::Options().withTargetComponent (this),
+    m.showMenuAsync (PopupMenu::Options().withTargetComponent (this).withStandardItemHeight (Theme::menuItemHeight),
                      [safe = SafePointer<KnobComponent> (this)] (int result)
     {
         if (safe == nullptr)

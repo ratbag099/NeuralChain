@@ -284,6 +284,13 @@ void FooterBar::timerCallback()
     }
     if (changed)
         repaint (masterArea);
+
+    const float c = cpu * 0.8f + engine.getAudioCpu() * 0.2f;
+    if (std::abs (c - cpu) > 0.004f)
+    {
+        cpu = c;
+        repaint (cpuArea);
+    }
 }
 
 void FooterBar::resized()
@@ -306,6 +313,8 @@ void FooterBar::resized()
     }
 
     masterArea = top.reduced (6, 0);
+    cpuArea = masterArea.removeFromLeft (jmin (96, masterArea.getWidth() / 2));
+    masterArea.removeFromLeft (14);
 
     const int gap = 10;
     const int w = (r.getWidth() - gap * (switches.size() - 1)) / switches.size();
@@ -324,7 +333,26 @@ void FooterBar::paint (Graphics& g)
 
     // master: two flat bars + level
     auto m = masterArea.toFloat();
-    auto content = m.withSizeKeepingCentre (jmin (m.getWidth(), 190.0f), 46.0f).withX (m.getRight() - jmin (m.getWidth(), 190.0f));
+    auto content = m.withSizeKeepingCentre (jmin (m.getWidth(), 150.0f), 46.0f);
+
+    // CPU: the audio callback's load - tap for the details per block
+    {
+        auto c = cpuArea.toFloat().withSizeKeepingCentre ((float) cpuArea.getWidth(), 50.0f);
+        g.setColour (Theme::control);
+        g.fillRoundedRectangle (c, 13.0f);
+        const auto col = cpu > 0.8f ? Theme::danger : (cpu > 0.6f ? Theme::warn : Theme::accent);
+        g.setColour (Theme::outline);
+        g.drawRoundedRectangle (c.reduced (0.5f), 13.0f, 1.0f);
+        auto inner = c.reduced (12.0f, 6.0f);
+        drawFittedLine (g, "CPU", inner.removeFromTop (16.0f), Justification::centredLeft,
+                        Theme::font (13.0f, true).withExtraKerningFactor (0.1f), Theme::dim);
+        auto bar = inner.removeFromBottom (5.0f);
+        drawFittedLine (g, String (roundToInt (cpu * 100.0f)) + " %", inner, Justification::centredLeft, Theme::font (19.0f, true), col.brighter (0.3f));
+        g.setColour (Theme::track);
+        g.fillRoundedRectangle (bar, 2.5f);
+        g.setColour (col);
+        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * jlimit (0.0f, 1.0f, cpu)), 2.5f);
+    }
     auto bars = content.removeFromLeft (22.0f);
     for (int c = 0; c < 2; ++c)
     {
@@ -348,4 +376,6 @@ void FooterBar::mouseUp (const MouseEvent& e)
 {
     if (e.mouseWasClicked() && masterArea.contains (e.getPosition()) && onMaster)
         onMaster();
+    else if (e.mouseWasClicked() && cpuArea.contains (e.getPosition()) && onCpu)
+        onCpu();
 }

@@ -57,6 +57,9 @@ public:
     void setLaneGainDb (int path, int branch, float db)          { laneGain[(size_t) path][(size_t) branch]->setGainDb (db); markDirty(); }
     float getPathGainDb (int path) const                         { return pathOut[(size_t) path]->getGainDb(); }
     void setPathGainDb (int path, float db)                      { pathOut[(size_t) path]->setGainDb (db); markDirty(); }
+    /** Stereo balance of a path's output, -1 (left) .. +1 (right): e.g. INPUT 1 left, INPUT 2 right. */
+    float getPathPan (int path) const                            { return pathOut[(size_t) path]->getPan(); }
+    void setPathPan (int path, float pan)                        { pathOut[(size_t) path]->setPan (pan); markDirty(); sendChangeMessage(); }
 
     /** Empty string if the module may go there, otherwise why not. */
     String canPlace (const ModuleSpec&, CellPos, const SlotProcessor* replacing = nullptr) const;
@@ -65,13 +68,32 @@ public:
     /** Where a module of this kind fits best in a row: first free column that obeys the rules (-1 if none). */
     int suggestColumn (const ModuleSpec&, int path, int row) const;
 
-    void placeModule (const ModuleSpec&, CellPos);
+    /** 'then' runs once the block is in place (not if the load failed or another preset was loaded meanwhile). */
+    void placeModule (const ModuleSpec&, CellPos, std::function<void (SlotProcessor*)> then = {});
+    /** Amp + its cab and EQ from the same plugin, placed after the amp in the same row (one tap in the picker). */
+    void placeRig (const ModuleSpec& amp, const std::optional<ModuleSpec>& cab, const std::optional<ModuleSpec>& eq, CellPos);
     void removeModule (SlotProcessor*);
     /** Moves a block to another cell (swaps with the block there). Returns an error text if a rule forbids it. */
     String moveModule (SlotProcessor*, CellPos to);
     void clearChain();
 
-    bool isLoading() const noexcept                              { return pendingLoads > 0; }
+    bool isLoading() const noexcept                              { return pendingLoads > 0 || loadingPreset; }
+    /** While a preset loads: blocks placed so far / blocks in the preset. */
+    std::pair<int, int> getLoadProgress() const noexcept         { return { loadDone, loadTotal }; }
+    /** "0.84 s - 6 reused, 2 new" for the last preset load. */
+    String getLastLoadReport() const                             { return lastLoadReport; }
+
+    /** Plugin instances kept loaded (asleep, no CPU) after a preset change, so that the next preset that needs them
+        loads quickly. Costs memory only. */
+    void setMaxSpareInstances (int n);
+    int getMaxSpareInstances() const noexcept                    { return maxSpares; }
+    int getNumSpareInstances() const noexcept                    { return (int) spares.size(); }
+
+    /** Amp / cab / EQ link: the cab and EQ blocks of the same plugin in the amp's row follow its channel. */
+    bool isRigLinked() const noexcept                            { return rigLinked; }
+    void setRigLinked (bool);
+    /** The amp block whose channel this cab / EQ follows (nullptr if not linked). */
+    SlotProcessor* linkedAmpOf (const SlotProcessor*) const;
     SlotProcessor* getLastAdded() const noexcept                 { return lastAdded; }
 
     //==============================================================================
@@ -118,6 +140,15 @@ public:
 
     int getTotalLatencySamples() const;
     float getTotalPluginCpu() const;
+    /** CPU of the whole audio callback (0..1), as the device manager measures it. */
+    float getAudioCpu() const                                    { return (float) deviceManager.getCpuUsage(); }
+    /** Blocks whose plugin is processing audio right now (not bypassed or asleep). */
+    int getNumProcessingBlocks() const;
+
+    //==============================================================================
+    /** Replaces the chain with the modules a Neural DSP preset file uses (one block per active pedal, amp, cab, EQ),
+        in one row. 'modules' = every module of that plugin (from the catalog). Returns an error text or {}. */
+    String importPluginPreset (const File& presetFile, const std::vector<ModuleSpec>& modules);
 
     bool isDirty() const noexcept                                { return dirty; }
     void markDirty()                                             { dirty = true; }
@@ -149,6 +180,10 @@ private:
         float inDb = 0.0f, outDb = 0.0f;
         int id = 0;
         CellPos pos;
+
+        std::optional<Block> reuse;       // instance picked for this item when the load started
+        ValueTree preset;                 // plugin preset to apply (importPluginPreset)
+        bool presetOn = true;
     };
 
     struct Scene
@@ -172,6 +207,14 @@ private:
     void notify (const String&);
 
     void loadNext (std::shared_ptr<std::vector<LoadItem>>, size_t index, int gen);
+    void beginLoad();                                   // current blocks -> reuse pool
+    void startLoad (std::shared_ptr<std::vector<LoadItem>>);
+    void assignReuse (std::vector<LoadItem>&);
+    void reclaimPending();                              // unplaced reuse instances of an interrupted load -> pool
+    void finishLoad();
+    void parkSpare (Block);
+    void syncLinked (SlotProcessor* amp);
+    void syncAllLinked();
     void rememberEngagedStates();
     void applyScene (int index);
     void storeValue (int blockId, const String& key, float v, float previous);
@@ -194,6 +237,14 @@ private:
 
     std::vector<Block> blocks;
     std::vector<Block> reusePool;        // previous preset's instances while a preset loads
+    std::vector<Block> spares;           // instances kept for later presets (bypassed, unconnected)
+    std::map<String, MemoryBlock> defaultStates;   // plugin id -> state of a fresh instance
+    std::shared_ptr<std::vector<LoadItem>> pendingItems;
+    int maxSpares = 3;
+    bool rigLinked = true, loadingPreset = false, dirtyAfterLoad = false;
+    int loadDone = 0, loadTotal = 0, loadNew = 0, loadReused = 0;
+    double loadStartMs = 0.0;
+    String lastLoadReport;
     int nextId = 1;
     bool path2Enabled = false;
 

@@ -41,6 +41,7 @@ private:
 
     TextEditor search;
     BarButton closeButton { {} };
+    BarButton rigButton { "+ MATCHING CAB & EQ", true, Theme::warn };
     OwnedArray<CategoryButton> categoryButtons;
     OwnedArray<Card> cards;
     Viewport cardView;

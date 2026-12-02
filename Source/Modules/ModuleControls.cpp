@@ -14,7 +14,7 @@ namespace ModuleControls
 
         const char* const notOnFace[] = {
             "tempo", "note", "sync", "unlinked", "path", "custom", "phase", "pan", "stereo", "crossfeed",
-            "link", "freq", "type", "lowcut", "highcut", "predelay", "modulation", "crystals", "tape" };
+            "link", "freq", "type", "lowcut", "highcut", "predelay", "modulation", "crystals", "tape", "spread" };
 
         int priorityOf (const String& label)
         {
@@ -119,6 +119,15 @@ namespace ModuleControls
 
                 if (auto* amp = NdspModel::childOf (appModel, spec.sectionTag, variant))
                     addAttributes (out, *amp, variant, {}, false);
+
+                // the plugin's doubler lives in its global parameters; NeuralChain keeps it on the amp block
+                if (auto* params = NdspModel::parametersOf (appModel))
+                {
+                    if (params->hasAttribute ("doublerActive"))
+                        out.push_back ({ globalTag, "doublerActive", "Doubler", true, 900 });
+                    if (params->hasAttribute ("doublerSpread"))
+                        out.push_back ({ globalTag, "doublerSpread", "Doubler Spread", false, 900 });
+                }
                 break;
             }
 
@@ -144,6 +153,13 @@ namespace ModuleControls
         });
 
         return out;
+    }
+
+    XmlElement* nodeOf (XmlElement& appModel, const ModuleSpec& spec, const String& childTag)
+    {
+        if (childTag == globalTag)   return NdspModel::parametersOf (appModel);
+        if (childTag.isEmpty())      return NdspModel::sectionOf (appModel, spec.sectionTag);
+        return NdspModel::childOf (appModel, spec.sectionTag, childTag);
     }
 
     std::vector<Control> forFace (const std::vector<Control>& all, ModuleRole role, int maxKnobs, int maxToggles)

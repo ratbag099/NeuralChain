@@ -42,7 +42,8 @@ private:
     SlotProcessor* slot = nullptr;
 
     BarButton backButton { "BACK" }, swapButton { "SWAP MODEL" }, windowButton { "PLUGIN WINDOW" },
-              allButton { "ALL PARAMS" }, powerButton { {}, true, Theme::led }, stompButton { "STOMP -" };
+              allButton { "ALL PARAMS" }, powerButton { {}, true, Theme::led }, stompButton { "STOMP -" },
+              linkButton { "LINK AMP/CAB/EQ", true, Theme::warn };
     SegmentedControl channels { {}, Theme::warn };
     SegmentedControl scope { { "KNOBS: THIS SCENE", "ALL SCENES" } };
     OwnedArray<KnobComponent> knobs;

@@ -125,3 +125,21 @@ std::optional<std::array<ModuleSpec, 3>> ModuleCatalog::defaultCore() const
 
     return std::nullopt;
 }
+
+std::vector<ModuleSpec> ModuleCatalog::forPlugin (const String& pluginName) const
+{
+    std::vector<ModuleSpec> out;
+    for (auto& e : entries)
+        if (e.spec.plugin.name.equalsIgnoreCase (pluginName))
+            out.push_back (e.spec);
+    return out;
+}
+
+StringArray ModuleCatalog::pluginNames() const
+{
+    StringArray names;
+    for (auto& e : entries)
+        names.addIfNotAlreadyThere (e.spec.plugin.name);
+    names.sortNatural();
+    return names;
+}

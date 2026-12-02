@@ -27,6 +27,10 @@ BlockEditor::BlockEditor (ChainEngine& e) : engine (e)
     for (auto* b : { &backButton, &swapButton, &windowButton, &allButton, &powerButton, &stompButton })
         addAndMakeVisible (*b);
 
+    linkButton.setFontSize (15.0f);
+    linkButton.onClick = [this] { engine.setRigLinked (linkButton.getToggleState()); };
+    addChildComponent (linkButton);
+
     channels.setFontSize (17.0f);
     channels.onChange = [this] (int i)
     {
@@ -44,7 +48,7 @@ BlockEditor::BlockEditor (ChainEngine& e) : engine (e)
 
     knobView.setViewedComponent (&knobHolder, false);
     knobView.setScrollBarsShown (true, false);
-    knobView.setScrollOnDragMode (Viewport::ScrollOnDragMode::nonHover);
+    knobView.setScrollOnDragMode (Viewport::ScrollOnDragMode::all);
     addAndMakeVisible (knobView);
 
     engine.addChangeListener (this);
@@ -139,6 +143,8 @@ void BlockEditor::rebuild()
 
     hasChannels = items.size() > 1;
     channels.setVisible (hasChannels);
+    linkButton.setVisible (ModuleTypes::isCore (spec.role));
+    linkButton.setToggleState (engine.isRigLinked(), dontSendNotification);
     windowButton.setEnabled (slot->getInner() != nullptr && slot->getInner()->hasEditor());
 
     resized();
@@ -155,6 +161,7 @@ void BlockEditor::changeListenerCallback (ChangeBroadcaster*)
     }
 
     scope.setSelected (engine.getEditScope() == ChainEngine::EditScope::thisScene ? 0 : 1);
+    linkButton.setToggleState (engine.isRigLinked(), dontSendNotification);
     repaint();
 }
 
@@ -230,14 +237,17 @@ void BlockEditor::resized()
     auto bottom = r.removeFromBottom (52);
     r.removeFromBottom (8);
 
-    if (inGain) inGain->setBounds (bottom.removeFromLeft (190));
+    if (inGain) inGain->setBounds (bottom.removeFromLeft (180));
     bottom.removeFromLeft (8);
-    if (outGain) outGain->setBounds (bottom.removeFromLeft (196));
+    if (outGain) outGain->setBounds (bottom.removeFromLeft (186));
     bottom.removeFromLeft (14);
-    scope.setBounds (bottom.removeFromLeft (390));
+    scope.setBounds (bottom.removeFromLeft (340));
     bottom.removeFromLeft (14);
     stompButton.setBounds (bottom.removeFromLeft (150));
-    cpuArea = bottom.withTrimmedLeft (10);
+    bottom.removeFromLeft (10);
+    if (linkButton.isVisible() || (slot != nullptr && ModuleTypes::isCore (slot->getSpec().role)))
+        linkButton.setBounds (bottom.removeFromLeft (jmin (176, bottom.getWidth() - 90)));
+    cpuArea = bottom.withTrimmedLeft (8);
 
     knobView.setBounds (r);
     const int cols = 7;
@@ -278,6 +288,12 @@ void BlockEditor::paint (Graphics& g)
     String sub = spec.plugin.name + dot + ModuleTypes::roleTitle (spec.role);
     if (const int n = engine.countSceneValues (slot); n > 0)
         sub << dot << n << (n == 1 ? " value" : " values") << " per scene";
+    if (auto* amp = engine.linkedAmpOf (slot))
+    {
+        const auto v = amp->getVariants();
+        if (isPositiveAndBelow (amp->getSelectedVariant(), v.size()))
+            sub << dot << "follows the amp: " << channelTitle (v[amp->getSelectedVariant()]);
+    }
     drawFittedLine (g, sub, t, Justification::topLeft, Theme::font (16.0f, true), Theme::dim2);
 
     // mini chain
@@ -298,7 +314,8 @@ void BlockEditor::paint (Graphics& g)
 
     g.setColour (Theme::dim);
     g.setFont (Theme::font (15.0f, true));
-    g.drawText ("CPU " + String (slot->getCpuLoad() * 100.0f, 1) + " %", cpuArea, Justification::centredRight);
+    g.drawText (slot->isProcessing() ? "CPU " + String (slot->getCpuLoad() * 100.0f, 1) + " %" : String ("ASLEEP"),
+                cpuArea, Justification::centredRight);
 
     if (knobs.isEmpty())
         drawFittedLine (g, slot->isPlaceholder() ? slot->getErrorText() : String ("No controls found - use PLUGIN WINDOW"),

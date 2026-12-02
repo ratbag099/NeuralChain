@@ -31,6 +31,10 @@ namespace Theme
     // legacy names used by the drawers
     inline const Colour cardTop   { 0xff181a21 };
 
+    /** Touch sizes: popup menu rows and the smallest tap target. */
+    constexpr int menuItemHeight = 58;
+    constexpr int minTouch = 48;
+
     inline Font font (float size, bool bold = false)
     {
         return Font (FontOptions (size, bold ? Font::bold : Font::plain));
@@ -76,11 +80,22 @@ public:
 
     int getSliderThumbRadius (Slider&) override;
 
-    Font getPopupMenuFont() override                     { return Theme::font (20.0f); }
+    Font getPopupMenuFont() override                     { return Theme::font (22.0f); }
+
+    // touch: big rows in combo box lists, big buttons and text in dialogs
+    PopupMenu::Options getOptionsForComboBoxPopupMenu (ComboBox& box, Label& label) override
+    {
+        return LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label).withStandardItemHeight (Theme::menuItemHeight);
+    }
+    int getAlertWindowButtonHeight() override            { return 58; }
+    Font getAlertWindowTitleFont() override              { return Theme::font (26.0f, true); }
+    Font getAlertWindowMessageFont() override            { return Theme::font (20.0f); }
+    Font getAlertWindowFont() override                   { return Theme::font (20.0f); }
+    Font getTextButtonFont (TextButton&, int buttonHeight) override { return Theme::font (jmin (22.0f, (float) buttonHeight * 0.42f), true); }
     void drawPopupMenuBackground (Graphics&, int width, int height) override;
     void drawScrollbar (Graphics&, ScrollBar&, int x, int y, int width, int height, bool isScrollbarVertical,
                         int thumbStartPosition, int thumbSize, bool isMouseOver, bool isMouseDown) override;
-    int getDefaultScrollbarWidth() override              { return 12; }
+    int getDefaultScrollbarWidth() override              { return 16; }
     Font getComboBoxFont (ComboBox&) override            { return Theme::font (18.0f, true); }
     void drawComboBox (Graphics&, int width, int height, bool isButtonDown, int buttonX, int buttonY,
                        int buttonW, int buttonH, ComboBox&) override;

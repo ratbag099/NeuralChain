@@ -145,6 +145,10 @@ PresetsPanel::PresetsPanel()
     action.setFontSize (15.0f);
     addAndMakeVisible (action);
 
+    pluginPresetsButton.setFontSize (15.0f);
+    pluginPresetsButton.onClick = [this] { if (onPluginPresets) onPluginPresets(); };
+    addAndMakeVisible (pluginPresetsButton);
+
     for (int i = 0; i < PresetLibrary::numPresets; ++i)
         holder.addAndMakeVisible (slots.add (new Slot (*this, i)));
 
@@ -169,7 +173,9 @@ void PresetsPanel::refresh()
 void PresetsPanel::resized()
 {
     auto r = getLocalBounds();
-    action.setBounds (r.removeFromTop (48).removeFromLeft (520));
+    auto top = r.removeFromTop (48);
+    action.setBounds (top.removeFromLeft (520));
+    pluginPresetsButton.setBounds (top.removeFromRight (250));
     r.removeFromTop (10);
     view.setBounds (r);
 

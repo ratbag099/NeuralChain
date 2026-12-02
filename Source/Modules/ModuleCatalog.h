@@ -16,6 +16,10 @@ public:
     void rebuild (const KnownPluginList&, std::function<File (const String&)> profileFileFor);
 
     std::vector<Entry> forRole (ModuleRole) const;
+    /** Every module of one plugin (matched by its name, e.g. "Archetype Petrucci X"). */
+    std::vector<ModuleSpec> forPlugin (const String& pluginName) const;
+    /** Names of the plugins that have modules, sorted. */
+    StringArray pluginNames() const;
     bool isEmpty() const noexcept                   { return entries.empty(); }
     int getNumPlugins() const noexcept              { return numPlugins; }
     const StringArray& getUnsupported() const       { return unsupported; }

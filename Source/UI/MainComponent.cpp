@@ -37,6 +37,8 @@ MainComponent::MainComponent()
     if (foot->hasLiveLogic())
         Logger::writeToLog ("Blackstar Live Logic found");
 
+    engine.setMaxSpareInstances ((int) AppSettings::get().getValue ("spareInstances", 3));
+
     // --- view
     view = std::make_unique<AppView> (engine, catalog, scanner, knownList, deviceManager, *foot, library);
     addAndMakeVisible (*view);
@@ -47,6 +49,7 @@ MainComponent::MainComponent()
     view->onLoadPreset = [this] (int i) { loadPreset (i); };
     view->onSavePresetAt = [this] (int i) { savePresetAt (i); };
     view->onDeletePreset = [this] (int i) { deletePreset (i); };
+    view->onImportPluginPreset = [this] (const PluginPresets::Entry& e, const String& plugin) { importPluginPreset (e, plugin); };
     view->onFullscreen = [this] { toggleFullscreen(); };
     view->onOpenPluginWindow = [this] (SlotProcessor* s) { togglePluginWindow (s); };
 
@@ -184,6 +187,13 @@ void MainComponent::changeListenerCallback (ChangeBroadcaster* source)
 
         if (restoringSession && ! engine.isLoading())
             restoringSession = false;
+
+        // a chain built from a plugin preset is saved into its slot once all blocks are loaded
+        if (saveWhenLoaded && ! engine.isLoading())
+        {
+            saveWhenLoaded = false;
+            MessageManager::callAsync ([safe = SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->savePreset(); });
+        }
     }
     else if (source == &deviceManager)
     {
@@ -298,6 +308,22 @@ void MainComponent::savePresetAt (int index)
         return;
     }
 
+    // overwriting another preset needs a yes
+    if (index != currentPreset && library.exists (index) && ! confirmedOverwrite)
+    {
+        view->confirm ("Replace " + library.nameOf (index) + "?",
+                       PresetLibrary::locationText (index) + " is overwritten with " + currentName + ".",
+                       "REPLACE", true, [safe = SafePointer<MainComponent> (this), index]
+        {
+            if (safe == nullptr)
+                return;
+            safe->confirmedOverwrite = true;
+            safe->savePresetAt (index);
+            safe->confirmedOverwrite = false;
+        });
+        return;
+    }
+
     if (library.save (engine, index, currentName))
     {
         currentPreset = index;
@@ -316,9 +342,72 @@ void MainComponent::savePresetAt (int index)
 
 void MainComponent::deletePreset (int index)
 {
-    if (library.remove (index))
-        view->showMessage ("Deleted preset " + PresetLibrary::shortLocation (index) + " (moved to the recycle bin)", 4000);
-    view->refreshPresets();
+    if (! library.exists (index))
+    {
+        view->showMessage (PresetLibrary::locationText (index) + " is empty", 3000);
+        return;
+    }
+
+    view->confirm ("Delete " + library.nameOf (index) + "?",
+                   PresetLibrary::locationText (index) + " will be empty. The file goes to the recycle bin, so it can be restored from there.",
+                   "DELETE", true, [safe = SafePointer<MainComponent> (this), index]
+    {
+        if (safe == nullptr)
+            return;
+        if (safe->library.remove (index))
+            safe->view->showMessage ("Deleted preset " + PresetLibrary::shortLocation (index) + " (moved to the recycle bin)", 4000);
+        safe->view->refreshPresets();
+    });
+}
+
+void MainComponent::importPluginPreset (const PluginPresets::Entry& entry, const String& pluginName)
+{
+    // into the first empty slot after the current one, so no preset is overwritten
+    int slot = -1;
+    for (int i = 1; i <= PresetLibrary::numPresets && slot < 0; ++i)
+    {
+        const int candidate = (currentPreset + i) % PresetLibrary::numPresets;
+        if (! library.exists (candidate) && candidate != currentPreset)
+            slot = candidate;
+    }
+
+    if (slot < 0)
+    {
+        view->showMessage ("All 128 preset slots are used - delete one first (PRESETS, DELETE)", 6000);
+        return;
+    }
+
+    const auto shortName = ModuleTypes::shortPluginName (pluginName);
+    view->confirm ("Load " + entry.name + "?",
+                   "NeuralChain builds a chain from this " + shortName + " preset - one block for every pedal that is on, "
+                   "the amp, cab and EQ, with the preset's gate, transpose and doubler - and saves it to "
+                   + PresetLibrary::locationText (slot) + ". Your current preset is not changed.",
+                   "LOAD", false, [safe = SafePointer<MainComponent> (this), entry, pluginName, slot]
+    {
+        if (safe == nullptr)
+            return;
+
+        auto& self = *safe;
+        if (self.engine.isDirty() && ! self.engine.isLoading() && (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true))
+            self.library.save (self.engine, self.currentPreset, self.currentName);
+
+        const auto error = self.engine.importPluginPreset (entry.file, self.catalog.forPlugin (pluginName));
+        if (error.isNotEmpty())
+        {
+            self.view->showMessage (error, 8000);
+            return;
+        }
+
+        self.currentPreset = slot;
+        self.currentName = entry.name;
+        self.saveWhenLoaded = true;
+        self.rememberCurrent();
+        self.updateHeader();
+        self.view->closeOverlays();
+        self.foot->setBrowseBank (PresetLibrary::bankOf (slot));
+        self.view->showMessage (entry.name + " (" + ModuleTypes::shortPluginName (pluginName) + ") - saved to "
+                                + PresetLibrary::shortLocation (slot) + " when loaded", 6000);
+    });
 }
 
 void MainComponent::renamePreset()
@@ -344,6 +433,20 @@ void MainComponent::renamePreset()
 
 void MainComponent::newPreset()
 {
+    if (engine.isDirty())
+    {
+        view->confirm ("Start an empty preset?", "The unsaved changes of " + currentName + " are lost (save first with Ctrl+S or the menu).",
+                       "DISCARD CHANGES", true, [safe = SafePointer<MainComponent> (this)]
+        {
+            if (safe != nullptr)
+            {
+                safe->engine.clearDirty();
+                safe->newPreset();
+            }
+        });
+        return;
+    }
+
     engine.clearChain();
     currentName = "New preset";
     ensureDefaultChain();
@@ -406,6 +509,7 @@ void MainComponent::showMenu()
     m.addItem (4, "New empty preset");
     m.addItem (5, "Revert to saved", library.exists (currentPreset) && engine.isDirty());
     m.addSeparator();
+    m.addItem (14, "Build from a plugin preset ...");
     m.addItem (6, "Import .nchain file ...");
     m.addItem (7, "Export .nchain file ...");
     m.addSeparator();
@@ -417,7 +521,7 @@ void MainComponent::showMenu()
     m.addItem (12, "Full screen  (F11)");
     m.addItem (13, "Crash reports and logs folder");
 
-    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (44),
+    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (Theme::menuItemHeight),
                      [safe = SafePointer<MainComponent> (this), autoSave] (int r)
     {
         if (safe == nullptr)
@@ -438,6 +542,7 @@ void MainComponent::showMenu()
             case 11: AppSettings::get().setValue ("autoSaveOnSwitch", ! autoSave); break;
             case 12: safe->toggleFullscreen(); break;
             case 13: safe->openCrashFolder(); break;
+            case 14: safe->view->showPluginPresets(); break;
             default: break;
         }
     });

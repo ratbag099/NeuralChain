@@ -205,7 +205,8 @@ namespace NdspModel
             return false;
 
         if (params->hasAttribute ("gateActive"))     setBool (*params, "gateActive", false);
-        if (params->hasAttribute ("doublerActive"))  setBool (*params, "doublerActive", false);
+        if (params->hasAttribute ("doublerActive") && spec.role != ModuleRole::amp)
+            setBool (*params, "doublerActive", false);
         if (params->hasAttribute ("transpose"))      params->setAttribute ("transpose", transposeSemitones);
 
         bool found = false;
@@ -354,5 +355,104 @@ namespace NdspModel
         else if (t.length() > 2 && t.endsWith ("EQ"))
             t = t.dropLastCharacters (2);
         return ModuleTypes::humanise (t);
+    }
+
+    //==============================================================================
+    namespace
+    {
+        template <typename Fn>
+        void forEachTreeKid (const ValueTree& t, Fn&& fn)
+        {
+            auto sub = t.getChildWithName ("subModels");
+            const auto& parent = sub.isValid() ? sub : t;
+            for (int i = 0; i < parent.getNumChildren(); ++i)
+                fn (parent.getChild (i));
+        }
+
+        ValueTree findTreeKid (const ValueTree& t, const String& tag)
+        {
+            ValueTree found;
+            forEachTreeKid (t, [&] (const ValueTree& k) { if (! found.isValid() && k.hasType (Identifier (tag))) found = k; });
+            return found;
+        }
+
+        void mergeInto (XmlElement& x, const ValueTree& t)
+        {
+            static const StringArray skip { "meters", "preset", "midiMap", "tunerParameters", "metronomeParameters" };
+
+            for (int i = 0; i < t.getNumProperties(); ++i)
+            {
+                const auto name = t.getPropertyName (i);
+                const auto& v = t.getProperty (name);
+                x.setAttribute (name, v.isBool() ? String ((bool) v ? "true" : "false") : v.toString());
+            }
+
+            forEachTreeKid (t, [&] (const ValueTree& k)
+            {
+                const auto tag = k.getType().toString();
+                if (skip.contains (tag))
+                    return;
+                if (auto* xk = findKid (x, tag))
+                    mergeInto (*xk, k);
+            });
+        }
+    }
+
+    std::optional<PresetFile> readPresetFile (const File& f)
+    {
+        MemoryBlock data;
+        if (! f.loadFileAsData (data) || data.getSize() < 8)
+            return std::nullopt;
+
+        auto root = ValueTree::readFromData (data.getData(), data.getSize());
+        if (! root.isValid())
+            return std::nullopt;
+
+        auto app = root.hasType ("appModel") ? root : root.getChildWithName ("appModel");
+        if (! app.isValid() || ! findTreeKid (app, "parameters").isValid())
+            return std::nullopt;
+
+        PresetFile p;
+        p.name = root.getProperty ("name", f.getFileNameWithoutExtension()).toString();
+        p.appModel = app;
+        return p;
+    }
+
+    void applyPreset (XmlElement& appModel, const ValueTree& presetApp)
+    {
+        // appModel attributes: only the selections (not the preset ids / version)
+        for (auto attr : { "selectedAmp", "selectedCab", "selectedMode" })
+            if (presetApp.hasProperty (attr))
+                appModel.setAttribute (attr, presetApp.getProperty (attr).toString());
+
+        if (auto* params = parametersOf (appModel))
+        {
+            auto p = findTreeKid (presetApp, "parameters");
+            if (p.isValid())
+                mergeInto (*params, p);
+        }
+    }
+
+    bool isActiveInPreset (const ValueTree& presetApp, const String& sectionTag, const String& effectTag)
+    {
+        auto section = findTreeKid (findTreeKid (presetApp, "parameters"), sectionTag);
+        if (! section.isValid() || ! (bool) section.getProperty ("sectionActive", true))
+            return false;
+
+        if (effectTag.isEmpty())
+            return true;
+
+        auto fx = findTreeKid (section, effectTag);
+        return fx.isValid() && (bool) fx.getProperty (Identifier (effectTag + "Active"), false);
+    }
+
+    int presetSelectedAmp (const ValueTree& presetApp)
+    {
+        return (int) presetApp.getProperty ("selectedAmp", 0);
+    }
+
+    var presetGlobal (const ValueTree& presetApp, const Identifier& name, const var& fallback)
+    {
+        return findTreeKid (presetApp, "parameters").getProperty (name, fallback);
     }
 }

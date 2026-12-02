@@ -85,3 +85,25 @@ private:
 
 /** Draws text that shrinks horizontally (down to 70 %) before it is cut with an ellipsis. */
 void drawFittedLine (Graphics&, const String&, Rectangle<float>, Justification, Font, Colour);
+
+/** Full-screen confirmation for touch: dimmed backdrop, a card with the question, two big buttons.
+    Tap outside or CANCEL = no. */
+class ConfirmBox final : public Component
+{
+public:
+    ConfirmBox (const String& title, const String& message, const String& okText, bool danger, std::function<void()> onOk);
+
+    std::function<void()> onDismiss;    // called after either choice (the owner deletes the box)
+
+    void resized() override;
+    void paint (Graphics&) override;
+    void mouseUp (const MouseEvent&) override;
+
+private:
+    void finish (bool ok);
+    Rectangle<int> cardArea() const;
+
+    String title, message;
+    std::function<void()> onOk;
+    BarButton okButton, cancelButton { "CANCEL" };
+};

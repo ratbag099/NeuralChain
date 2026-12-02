@@ -1,4 +1,5 @@
 #include "UI/BlockPicker.h"
+#include "Settings/AppSettings.h"
 
 namespace
 {
@@ -100,6 +101,11 @@ BlockPicker::BlockPicker (ChainEngine& e, ModuleCatalog& c) : engine (e), catalo
     search.onTextChange = [this] { rebuildCards(); };
     addAndMakeVisible (search);
 
+    rigButton.setFontSize (15.0f);
+    rigButton.setToggleState ((bool) AppSettings::get().getValue ("addRigWithAmp", true), dontSendNotification);
+    rigButton.onClick = [this] { AppSettings::get().setValue ("addRigWithAmp", rigButton.getToggleState()); };
+    addChildComponent (rigButton);
+
     closeButton.setIcon (Icons::close);
     closeButton.setCornerRadius (16.0f);
     closeButton.onClick = [this] { if (onClose) onClose(); };
@@ -190,6 +196,7 @@ void BlockPicker::show (CellPos c, SlotProcessor* cur)
 void BlockPicker::selectCategory (const String& key)
 {
     selectedKey = key;
+    rigButton.setVisible (key == "amp");
     for (auto* b : categoryButtons)
         b->setToggleState (b->category.key == key, dontSendNotification);
     rebuildCards();
@@ -240,7 +247,22 @@ void BlockPicker::rebuildCards()
         const auto spec = e.spec;
         card->onPick = [this, spec]
         {
-            engine.placeModule (spec, cell);
+            if (spec.role == ModuleRole::amp && rigButton.getToggleState())
+            {
+                // amp + cab + EQ of the same plugin, linked: like loading the whole plugin
+                std::optional<ModuleSpec> cab, eq;
+                for (auto& c : all)
+                    if (c.spec.plugin.fileOrIdentifier == spec.plugin.fileOrIdentifier)
+                    {
+                        if (c.spec.role == ModuleRole::cab && ! cab) cab = c.spec;
+                        if (c.spec.role == ModuleRole::eq && ! eq)   eq = c.spec;
+                    }
+                engine.placeRig (spec, cab, eq, cell);
+            }
+            else
+            {
+                engine.placeModule (spec, cell);
+            }
             if (onClose) onClose();
         };
         cardHolder.addAndMakeVisible (card);
@@ -261,6 +283,8 @@ void BlockPicker::resized()
         closeButton.setBounds (h.removeFromRight (62).withSizeKeepingCentre (62, 62));
         h.removeFromRight (14);
         search.setBounds (h.removeFromRight (420).withSizeKeepingCentre (420, 62));
+        h.removeFromRight (14);
+        rigButton.setBounds (h.removeFromRight (240).withSizeKeepingCentre (240, 56));
     }
 
     auto nav = r.removeFromLeft (390).reduced (20, 18).withTrimmedRight (-6);
@@ -299,7 +323,7 @@ void BlockPicker::paint (Graphics& g)
 
     // header
     auto h = getLocalBounds().removeFromTop (100).reduced (20, 0).toFloat();
-    h.setRight (search.getX() - 20.0f);
+    h.setRight ((float) (rigButton.isVisible() ? rigButton.getX() : search.getX()) - 20.0f);
     String where = cell.path == 1 ? "INPUT 2" : "INPUT 1";
     where << dot << (cell.row == 0 ? "MAIN ROW" : "PARALLEL LANE") << dot << "SLOT " << (cell.col + 1);
     drawFittedLine (g, where, h.withHeight (24.0f).withY (h.getCentreY() - 32.0f), Justification::centredLeft,

@@ -26,6 +26,9 @@ public:
     void setInputMode (int m)       { inputMode = m; }
     int getInputMode() const        { return inputMode.load(); }
     void setMuted (bool m)          { muted = m; }
+    /** Balance of a path output: -1 = hard left, 0 = centre (both sides at unity), +1 = hard right. */
+    void setPan (float p)           { pan = jlimit (-1.0f, 1.0f, p); }
+    float getPan() const            { return pan.load(); }
     bool isMuted() const            { return muted.load(); }
 
     void setGateEnabled (bool b)            { gateEnabled = b; }
@@ -92,7 +95,24 @@ public:
             applyGate (buffer);
 
         const float target = muted.load() ? 0.0f : Decibels::decibelsToGain (gainDb.load());
-        buffer.applyGainRamp (0, n, lastGain, target);
+
+        if (numCh >= 2)
+        {
+            // balance: the far side fades out, the near side stays at unity (equal-power curve on the far side)
+            const float p = pan.load();
+            const float gl = p > 0.0f ? std::cos (p * MathConstants<float>::halfPi) : 1.0f;
+            const float gr = p < 0.0f ? std::cos (-p * MathConstants<float>::halfPi) : 1.0f;
+            buffer.applyGainRamp (0, 0, n, lastGain * lastPanL, target * gl);
+            buffer.applyGainRamp (1, 0, n, lastGain * lastPanR, target * gr);
+            for (int c = 2; c < numCh; ++c)
+                buffer.applyGainRamp (c, 0, n, lastGain, target);
+            lastPanL = gl;
+            lastPanR = gr;
+        }
+        else
+        {
+            buffer.applyGainRamp (0, n, lastGain, target);
+        }
         lastGain = target;
 
         for (int c = 0; c < jmin (2, numCh); ++c)
@@ -163,6 +183,8 @@ private:
     std::atomic<float> gainDb { 0.0f };
     std::atomic<int> inputMode { stereo };
     std::atomic<bool> muted { false };
+    std::atomic<float> pan { 0.0f };
+    float lastPanL = 1.0f, lastPanR = 1.0f;
     std::array<std::atomic<float>, 2> peaks {};
     float lastGain = 1.0f;
 

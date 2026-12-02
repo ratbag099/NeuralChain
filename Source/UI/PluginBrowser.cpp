@@ -64,9 +64,11 @@ PluginBrowser::PluginBrowser (KnownPluginList& list, PluginScanner& s)
     header.addColumn ("Vendor",   2, 140, 60, 300, TableHeaderComponent::defaultFlags);
     header.addColumn ("Category", 3, 110, 50, 200, TableHeaderComponent::defaultFlags);
     header.addColumn ("Format",   4, 70, 40, 100, TableHeaderComponent::notResizable);
-    table.setRowHeight (38);
-    table.getHeader().setSize (table.getHeader().getWidth(), 32);
+    table.setRowHeight (Theme::menuItemHeight);
+    table.getHeader().setSize (table.getHeader().getWidth(), 40);
     table.setMultipleSelectionEnabled (false);
+    if (auto* vp = table.getViewport())
+        vp->setScrollOnDragMode (Viewport::ScrollOnDragMode::all);
     addAndMakeVisible (table);
 
     summaryLabel.setJustificationType (Justification::centredLeft);

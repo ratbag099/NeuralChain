@@ -37,6 +37,7 @@ private:
     void savePreset();
     void savePresetAt (int index);
     void deletePreset (int index);
+    void importPluginPreset (const PluginPresets::Entry&, const String& pluginName);
     void renamePreset();
     void newPreset();
     void importChain();
@@ -72,7 +73,7 @@ private:
     uint32 startTimeMs = 0;
     int tick = 0;
     int lastLoggedXruns = 0;
-    bool restoringSession = false;
+    bool restoringSession = false, saveWhenLoaded = false, confirmedOverwrite = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

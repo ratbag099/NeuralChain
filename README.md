@@ -1,9 +1,36 @@
-# NeuralChain (v0.4)
+# NeuralChain (v0.5)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins. Quad Cortex-style grid with a parallel
 lane, scenes, stomps and presets on six footswitches (made for the Blackstar Live Logic), and a tuner. Built with
 JUCE 8 for a 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+
+## New in 0.5
+
+- **Plugin presets**: PRESETS, FROM PLUGIN PRESETS (or menu, Build from a plugin preset) lists the presets of every
+  installed Neural DSP plugin (`C:\ProgramData\Neural DSP\<plugin>`: factory, artist and your own). Tap one:
+  NeuralChain builds the chain from it - one block for every pedal that is on, the amp, cab and EQ, with the
+  preset's settings, gate, transpose, input / output level and doubler - and saves it to the first empty slot after
+  the current preset. CHANGE FOLDER points it elsewhere (e.g. a Bottles / Wine prefix).
+- **Doubler**: the plugins' own doubler is now kept on the amp block (switch "Doubler" and "Doubler Spread" in the
+  amp's editor). Presets built from plugin presets keep the preset's doubler.
+- **Amp / cab / EQ link** (on by default, LINK AMP/CAB/EQ in the editor of an amp, cab or EQ): inside a Neural DSP
+  plugin one channel selection drives the amp, the EQ curve and on some plugins the cab voicing. Split into blocks,
+  each instance had its own copy, so changing the amp channel did not change the cab or EQ of the same plugin. Linked
+  cab / EQ blocks now follow the amp of the same plugin in their row (shown in orange: "Lead · Petrucci X").
+- **Adding an amp adds its cab and EQ** (+ MATCHING CAB & EQ in the picker, on by default).
+- **Cab selection** now goes through the plugin's host parameter when it has one (a state edit alone could be
+  overruled by the parameter - the likely reason cab changes were not heard). Cab changes are logged.
+- **Tap the LED** (top right of a block in the grid) to switch it on / off, like in the gear view. Bigger block icons.
+- **Stereo**: tap OUT on the grid (or AUDIO) for each input's level and pan - e.g. INPUT 1 left, INPUT 2 right.
+- **Confirmations** before deleting a preset or a block, replacing another preset and discarding changes.
+- **CPU**: meter in the footer (tap it for the load of every block and the last preset load time). Pedals that are
+  switched off go to sleep once their tail has rung out (delay / reverb trails still ring out): no CPU.
+- **Faster preset changes**: any instance of a plugin is now reused for any module of that plugin (before: only for
+  the same module), and up to 3 instances are kept loaded as spares after a preset change (AUDIO, Spare instances;
+  memory only). The block grid shows the load progress. Plugins cannot be created in parallel (VST3 plugins must be
+  created on the main thread), so reuse is what makes changes fast.
+- **Touch**: bigger menu rows and dialog buttons, swipe to scroll in the gear view, block editor and lists.
 
 ## The screen
 
@@ -135,8 +162,10 @@ ASIO (optional): `cmake -B build -DNEURALCHAIN_ASIO_SDK_PATH=C:/SDKs/asiosdk` (f
 - Only Neural DSP plugins with the "X" state model can be split (all of yours that are installed). Others are listed
   under PLUGINS as "cannot be split".
 - One plugin instance per block: a full grid is many instances (more memory than one plugin). When a preset is
-  loaded, instances of the same plugin module are reused, so preset changes are much faster than the first load -
-  but a preset change is not gapless like on hardware.
+  loaded, instances of the same plugin are reused, so preset changes are much faster than the first load - but a
+  preset change is not gapless like on hardware.
+- Pedal order of presets built from plugin presets follows the usual signal order (comp / wah, drives, modulation,
+  delay, reverb); check it against the plugin if it matters.
 - Scene changes switch pedals through the plugins' own host parameters (instant). Knobs that have no host parameter
   and the amp channel go through the plugin state, which can cause a short glitch on a scene change.
 - The two branches of the lane are not latency-compensated (Neural DSP plugins report little or no latency).

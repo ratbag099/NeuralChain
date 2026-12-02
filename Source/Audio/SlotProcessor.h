@@ -61,6 +61,14 @@ public:
     int getSelectedVariant() const;
     void selectVariant (int index);
 
+    /** Turns this instance into another module of the same plugin (instance reuse): new spec, the given state
+        (if any), isolation. */
+    void adoptModule (const ModuleSpec&, const MemoryBlock& state);
+    /** Applies a Neural DSP preset file's values to this instance, then isolates the module (on/off). */
+    void applyPreset (const ValueTree& presetAppModel, bool moduleOn);
+    /** True while the block is processed by its plugin (not bypassed, not asleep). */
+    bool isProcessing() const noexcept                      { return cpuLoad.load() > 0.0005f; }
+
     int getCabCount() const;
     int getSelectedCab() const;
     void selectCab (int index);
@@ -121,7 +129,10 @@ private:
     bool moduleOn = true;
     int appliedTranspose = 0;
 
-    std::atomic<bool> bypassed { false };
+    double tailSecondsForSleep() const;
+
+    std::atomic<bool> bypassed { false }, offInside { false };
+    std::atomic<int64> sleepCounter { 0 };
     std::atomic<float> inGainDb { 0.0f }, outGainDb { 0.0f };
     std::atomic<float> cpuLoad { 0.0f };
     std::array<std::atomic<float>, 2> outPeaks {};
