@@ -29,6 +29,7 @@ namespace CrashHandler
 #ifndef _WIN32
 
 void install (const std::string&, const std::string&, const std::string&) {}
+void installSilentWorkerMode()                {}
 bool reassert()                               { return false; }
 void setHeartbeat (const std::string&)        {}
 std::string processStats()                    { return {}; }
@@ -357,6 +358,30 @@ namespace
         writeReport ("Invalid parameter passed to a CRT function", nullptr);
         TerminateProcess (GetCurrentProcess(), 3);
     }
+
+    // --- scan worker: die quietly -------------------------------------------------------------------------
+    constexpr UINT workerCrashExitCode = 0xC0DE0001u;
+
+    LONG WINAPI workerFilter (EXCEPTION_POINTERS*)
+    {
+        TerminateProcess (GetCurrentProcess(), workerCrashExitCode);
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+
+    void workerTerminate()                { TerminateProcess (GetCurrentProcess(), workerCrashExitCode); }
+    void workerAbort (int)                { TerminateProcess (GetCurrentProcess(), workerCrashExitCode); }
+}
+
+void installSilentWorkerMode()
+{
+    SetErrorMode (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    SetUnhandledExceptionFilter (workerFilter);
+    std::set_terminate (workerTerminate);
+    std::signal (SIGABRT, workerAbort);
+
+   #ifdef _MSC_VER
+    _set_abort_behavior (0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+   #endif
 }
 
 void install (const std::string& crashDirUtf8, const std::string& logFileUtf8, const std::string& versionUtf8)

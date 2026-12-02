@@ -1,4 +1,4 @@
-# NeuralChain (v0.2)
+# NeuralChain (v0.2.1)
 
 A Windows host for VST3 plugins (built with Neural DSP in mind) that lets you chain them and control every parameter from one window. Built with JUCE 8.
 
@@ -19,6 +19,10 @@ A Windows host for VST3 plugins (built with Neural DSP in mind) that lets you ch
 - **Darker theme** (near-black), light theme still available.
 - **Crash reporting** - see below.
 - Parameter values are now polled from a timer instead of listening on the audio thread (listeners are called by plugins from the audio thread, and posting UI messages from there is a likely source of dropouts).
+
+## 0.2.1: plugin scanning is out-of-process
+
+Every plugin file is now loaded by a separate copy of the exe (`NeuralChain.exe --scan-plugin <file> <result.xml>`, on its own main thread) instead of on a background thread inside the app. A plugin that crashes, calls `abort()` or hangs (90 s timeout) while loading only kills that worker; the file is blacklisted and logged (`Plugin crashed or hung the scanner process - blacklisted: ...`) and the scan continues. Shift+click **Rescan** clears the blacklist. The heartbeat in crash/unclean reports now also says whether a scan was running and which plugin it was on.
 
 ## Crash reports
 
@@ -70,3 +74,8 @@ or set the `ASIO_SDK_DIR` environment variable. The path must contain `common\as
 6. Tuner, tap tempo + host tempo, metronome, WAV recording
 7. OSC server, performance mode, high-DPI polish
 8. Out-of-process plugin host
+
+## If the app dies and no report is written
+
+Some failures bypass any in-process handler (a plugin calling `__fastfail`/`abort()` from its own runtime). Windows still records them:
+Event Viewer -> Windows Logs -> Application -> the "Application Error" entry for `NeuralChain.exe` -> "Faulting module name" and "Exception code". Send me those two lines.

@@ -45,6 +45,10 @@ public:
 
 private:
     enum class VendorHint { yes, no, unknown };
+    enum class ScanResult { ok, failed, crashed };
+
+    /** Loads one plugin file in a separate worker process (see ScanWorker). Scanner thread only. */
+    ScanResult scanInChildProcess (const String& pluginPath, OwnedArray<PluginDescription>& found);
 
     void run() override;
     void handleAsyncUpdate() override;

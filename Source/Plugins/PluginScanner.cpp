@@ -1,4 +1,5 @@
 #include "Plugins/PluginScanner.h"
+#include "Plugins/ScanWorker.h"
 #include "Settings/AppSettings.h"
 
 PluginScanner::PluginScanner (AudioPluginFormatManager& fm, KnownPluginList& kl)
@@ -204,6 +205,80 @@ PluginScanner::VendorHint PluginScanner::vendorHint (const String& pluginPath)
                ? VendorHint::yes : VendorHint::no;
 }
 
+PluginScanner::ScanResult PluginScanner::scanInChildProcess (const String& pluginPath, OwnedArray<PluginDescription>& found)
+{
+    const auto resultFile = AppSettings::get().getDataDir()
+                                .getChildFile ("scan-" + String::toHexString (Random::getSystemRandom().nextInt64()) + ".xml");
+    resultFile.deleteFile();
+
+    StringArray args;
+    args.add (File::getSpecialLocation (File::currentExecutableFile).getFullPathName());
+    args.add (ScanWorker::flag);
+    args.add (pluginPath);
+    args.add (resultFile.getFullPathName());
+
+    ChildProcess child;
+    if (! child.start (args, 0))
+    {
+        Logger::writeToLog ("Could not start the scanner process for " + pluginPath);
+        return ScanResult::failed;
+    }
+
+    constexpr int timeoutMs = 90000;   // first load of a big amp plugin can take a while
+    const auto deadline = Time::getMillisecondCounter() + (uint32) timeoutMs;
+    bool timedOut = false;
+
+    while (! child.waitForProcessToFinish (100))
+    {
+        if (threadShouldExit())
+        {
+            child.kill();
+            return ScanResult::failed;
+        }
+
+        if (Time::getMillisecondCounter() > deadline)
+        {
+            timedOut = true;
+            child.kill();
+            child.waitForProcessToFinish (2000);
+            break;
+        }
+    }
+
+    const auto exitCode = (int) child.getExitCode();
+
+    if (timedOut)
+    {
+        resultFile.deleteFile();
+        Logger::writeToLog ("Scanner process timed out after " + String (timeoutMs / 1000) + " s: " + pluginPath);
+        return ScanResult::crashed;
+    }
+
+    if (exitCode == 0)
+    {
+        if (auto xml = parseXML (resultFile))
+        {
+            for (auto* e : xml->getChildWithTagNameIterator ("PLUGIN"))
+            {
+                auto d = std::make_unique<PluginDescription>();
+                if (d->loadFromXml (*e))
+                    found.add (d.release());
+            }
+        }
+
+        resultFile.deleteFile();
+        return ScanResult::ok;
+    }
+
+    resultFile.deleteFile();
+
+    if (exitCode == 1 || exitCode == 2)
+        return ScanResult::failed;   // clean exit: nothing loadable in that file
+
+    Logger::writeToLog ("Scanner process died with exit code 0x" + String::toHexString (exitCode) + " for " + pluginPath);
+    return ScanResult::crashed;
+}
+
 void PluginScanner::applyDeadMansFile()
 {
     const auto f = AppSettings::get().getDeadMansFile();
@@ -245,7 +320,6 @@ void PluginScanner::startScan (bool forceFullRescan)
 void PluginScanner::run()
 {
     const auto searchPath = buildSearchPath();
-    const auto deadMans = AppSettings::get().getDeadMansFile();
     const bool onlyNeural = neuralOnly.load();
     const int numFormats = formatManager.getNumFormats();
 
@@ -291,36 +365,41 @@ void PluginScanner::run()
             }
             triggerAsyncUpdate();
 
-            // Dead man's pedal: if loading this plugin kills the process, the next scan blacklists it.
-            deadMans.replaceWithText (path);
-
+            // The plugin is loaded in a separate process (on that process's main thread, which many plugins
+            // require), so a plugin that crashes or hangs while loading cannot take NeuralChain down with it.
             OwnedArray<PluginDescription> found;
-            const bool ok = knownList.scanAndAddFile (path, true, found, *format);
-
-            deadMans.deleteFile();
+            const auto result = scanInChildProcess (path, found);
             ++loadedCount;
 
-            if (! ok || found.isEmpty())
+            if (threadShouldExit())
+                break;
+
+            if (result == ScanResult::crashed)
+            {
+                knownList.addToBlacklist (path);
+                Logger::writeToLog ("Plugin crashed or hung the scanner process - blacklisted: " + path);
+                continue;
+            }
+
+            if (result == ScanResult::failed || found.isEmpty())
             {
                 Logger::writeToLog ("Plugin skipped (failed to load during scan): " + path);
                 continue;
             }
 
-            if (onlyNeural)
+            bool anyNeural = false;
+
+            for (auto* d : found)
             {
-                bool anyNeural = false;
+                if (isNeuralDSP (*d))
+                    anyNeural = true;
 
-                for (auto* d : found)
-                {
-                    if (isNeuralDSP (*d))
-                        anyNeural = true;
-                    else
-                        knownList.removeType (*d);
-                }
-
-                if (! anyNeural)
-                    addIgnored (file);   // never load this file again unless it changes
+                if (! onlyNeural || isNeuralDSP (*d))
+                    knownList.addType (*d);
             }
+
+            if (onlyNeural && ! anyNeural)
+                addIgnored (file);   // never load this file again unless it changes
         }
     }
 

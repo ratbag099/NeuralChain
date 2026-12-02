@@ -24,6 +24,10 @@ namespace CrashHandler
     /** "workingSet=.. handles=.. gdi=.." style summary of this process, or empty where unsupported. */
     std::string processStats();
 
+    /** For the plugin-scan worker process: no error dialogs and no reports, any crash just ends the process
+        immediately with a non-zero exit code (the parent app treats that as "plugin crashed"). */
+    void installSilentWorkerMode();
+
     /** Deliberate access violation, to verify the crash reporting works. */
     void simulateCrash();
 }

@@ -1,5 +1,6 @@
 #include "Common.h"
 #include "Settings/AppSettings.h"
+#include "Plugins/ScanWorker.h"
 #include "Settings/CrashHandler.h"
 #include "Settings/Logging.h"
 #include "Settings/SessionMonitor.h"
@@ -10,10 +11,28 @@ class NeuralChainApplication final : public JUCEApplication
 public:
     const String getApplicationName() override       { return "NeuralChain"; }
     const String getApplicationVersion() override    { return JUCE_APPLICATION_VERSION_STRING; }
-    bool moreThanOneInstanceAllowed() override       { return false; }
-
-    void initialise (const String&) override
+    // The plugin-scan worker is a second copy of this exe, so it must be allowed to run next to the main one.
+    bool moreThanOneInstanceAllowed() override
     {
+        return JUCEApplicationBase::getCommandLineParameters().contains (ScanWorker::flag);
+    }
+
+    void initialise (const String& commandLine) override
+    {
+        if (ScanWorker::isWorkerCommandLine (commandLine))
+        {
+            // Worker mode: no window, no logging, no session bookkeeping - just scan one plugin file and exit.
+            workerMode = true;
+            CrashHandler::installSilentWorkerMode();
+
+            MessageManager::callAsync ([this, commandLine]
+            {
+                setApplicationReturnValue (ScanWorker::run (commandLine));
+                quit();
+            });
+            return;
+        }
+
         // Before the new log file exists, so the previous session's log is still the newest one.
         const auto previous = SessionMonitor::begin();
 
@@ -31,6 +50,9 @@ public:
 
     void shutdown() override
     {
+        if (workerMode)
+            return;   // must not touch the main app's lock file, settings or log
+
         mainWindow = nullptr;
         Logger::writeToLog ("Clean shutdown.");
         SessionMonitor::end();
@@ -77,6 +99,7 @@ public:
 
 private:
     std::unique_ptr<MainWindow> mainWindow;
+    bool workerMode = false;
 };
 
 START_JUCE_APPLICATION (NeuralChainApplication)

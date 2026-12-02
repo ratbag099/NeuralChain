@@ -302,9 +302,11 @@ void MainComponent::heartbeat (bool writeToDisk)
       << "chain latency: " << engine.getTotalLatencySamples() << " samples, plugin CPU "
       << String (engine.getTotalPluginCpu() * 100.0f, 1) << " %\n";
 
+    s << "plugin scan: " << (scanner.isScanning() ? "RUNNING (" + scanner.getCurrentPluginName() + ")" : String ("idle")) << "\n";
+
     for (int i = 0; i < engine.getNumSlots(); ++i)
         if (auto* slot = engine.getSlot (i))
-            s << "slot " << (i + 1) << ": " << slot->getDescription().name << " | " << slot->getDescription().manufacturerName
+            s << "slot "<< (i + 1) << ": " << slot->getDescription().name << " | " << slot->getDescription().manufacturerName
               << " | " << (slot->isPlaceholder() ? "NOT LOADED" : (slot->isBypassed() ? "bypassed" : "active"))
               << " | cpu " << String (slot->getCpuLoad() * 100.0f, 1) << " % | latency " << slot->getLatencySamples()
               << " | " << slot->getDescription().fileOrIdentifier << "\n";
