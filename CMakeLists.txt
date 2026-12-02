@@ -26,6 +26,12 @@ juce_add_gui_app(NeuralChain
 file(GLOB_RECURSE NC_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/*.h")
+# Files from older versions (0.1-0.3) that may still sit in a repo after uploading a newer zip over it.
+# They no longer match the engine, so they are ignored instead of breaking the build.
+set(NC_OBSOLETE Bars ChainBoard ChainView KnobPicker SlotCard ModuleFaces ModulePicker)
+foreach (name IN LISTS NC_OBSOLETE)
+    list(FILTER NC_SOURCES EXCLUDE REGEX "/Source/UI/${name}\\.(cpp|h)$")
+endforeach()
 target_sources(NeuralChain PRIVATE ${NC_SOURCES})
 target_include_directories(NeuralChain PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
 
