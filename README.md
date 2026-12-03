@@ -1,10 +1,46 @@
-# NeuralChain (v0.6)
+# NeuralChain (v0.7)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
 blocks (which also run natively on Linux / Steam Deck). Quad Cortex-style grid with a parallel lane, scenes, stomps
-and presets on six footswitches (made for the Blackstar Live Logic), and a tuner. Built with JUCE 8 for a
+and presets on six footswitches (made for the Blackstar Live Logic), a tuner, metronome, looper and recorder,
+TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+
+## New in 0.7
+
+- **Metronome** (replaces the TEMPO button): CLICK in the footer starts / stops it and flashes on the beat; the button
+  next to it opens the settings: BPM (-5 / -1 / +1 / +5, TAP), beats per bar 2-7, accent on beat 1, sound (soft,
+  wood, bright), level and OUTPUT (MAIN, or its own pair 3/4, 5/6, 7/8 - e.g. headphones only; NeuralChain switches
+  those outputs on). The click is made inside NeuralChain after the master level, on the same beat grid as the
+  plugins' tempo-synced delays. Settings are global; SAVE IN PRESET stores them in the preset (it then applies them
+  when it loads), LOAD FROM PRESET goes back to what the preset has. Live Logic: hold switch 4 = metronome on / off.
+  Older presets' tempo is no longer applied (the tempo is global unless a preset saves it).
+- **Looper** (footswitch mode LOOPER, or menu > Looper and recording): REC -> PLAY (closes the loop) -> DUB -> PLAY;
+  STOP (hold: CLEAR); UNDO the last overdub (hold: REDO); SAVE LOOP as a WAV into `Documents\NeuralChain Loops`
+  (changeable), LOAD LOOP, loop level. It runs on the master output, so it takes no block and keeps playing while
+  you change presets. Free length up to 90 s (kept in samples, so locking it to bars can come later). Long-press a
+  switch in LOOPER mode for the looper panel.
+- **Recording**: RECORD (switch 5 in LOOPER mode, or the looper panel) records what you hear (with the loop, without
+  the click) to a 24-bit WAV in `Documents\NeuralChain Recordings`.
+- **Spillover** (AUDIO, on by default, needs gapless): on a preset change the old preset stops getting the guitar but
+  its delay / reverb tails ring out (released when quiet, at most 10 s).
+- **Volume, octaver and pitch blocks**: a section that is one pedal on its own is a block now - Petrucci X's volume
+  pedal (Post FX, knobs Gain and Mid Point - MIDI-learn an expression pedal to Gain), and octaver / pitch / whammy
+  sections such as Gojira X's (Pre FX; not checked against a real Gojira X yet).
+- **Arrange to share** (AUDIO, on by default): place blocks of one plugin in an order it cannot share and they are put
+  into the plugin's own order, so they share one instance (a message says what moved).
+- **TONE3000 inside the app**: in the NAM / IR browser, TONE3000 switches to TONE3000 itself. SIGN IN shows a code to
+  enter at tone3000.com/activate; then search or browse trending, filter by gear and A1 / A2, pick a tone and one of its
+  models - it is downloaded into `<captures folder>\TONE3000\<tone>` and loaded on the block. MY FILES goes back.
+- **VST3 plugin** (`NeuralChain.vst3`, built next to the exe): the whole NeuralChain in a DAW track. The DAW plays the
+  audio, the track's MIDI drives the footswitches (Live Logic CCs, program changes, expression pedals), the DAW's
+  tempo drives the plugins and the metronome, and the chain is saved in the DAW project. Uses the plugin list of the
+  NeuralChain app (open the app once so it finds your plugins).
+- **Plugins in separate processes** (menu, experimental, off by default, needs a restart): every hosted plugin runs in
+  its own helper process; if one crashes, its block goes silent and NeuralChain keeps running (a message says which).
+  Costs a little CPU per audio block; plugin windows open as their own windows.
+- **App icon** for the exe and window.
 
 ## New in 0.6
 
@@ -103,8 +139,9 @@ Six footswitches, the same on screen and on the Live Logic (tap = press and rele
   load, or choose SAVE HERE / DELETE first. Edits are saved when you switch presets (menu: "Save edits when switching
   presets"), Ctrl+S saves. Your 0.3 chain becomes preset 01A on the first start.
 - **Tuner**: hold switch 5, press T or use the menu. The output is muted while it is open; any switch closes it.
-- **Tempo**: tap TEMPO in the footer, or let the Live Logic's MIDI clock set it - delays and modulation in the
-  plugins follow it.
+- **Tempo / metronome**: CLICK in the footer (settings: the button next to it, with TAP), or let the Live Logic's MIDI
+  clock set the tempo - delays and modulation in the plugins and the metronome follow it.
+- **Looper**: the fourth footswitch mode (REC/PLAY/DUB, STOP, UNDO, SAVE LOOP, RECORD, MODE).
 
 ### Blackstar Live Logic setup
 
@@ -181,8 +218,10 @@ cmake --build build --config Release
 ```
 
 JUCE 8.0.4 is fetched automatically. The exe is `build\NeuralChain_artefacts\Release\NeuralChain.exe` (with
-`NeuralChain.pdb` next to it - keep it for reading crash reports). The GitHub workflow in `.github/workflows`
-builds the same and uploads both.
+`NeuralChain.pdb` next to it - keep it for reading crash reports), the plugin
+`build\NeuralChainPlugin_artefacts\Release\VST3\NeuralChain.vst3` (copy that folder to
+`C:\Program Files\Common Files\VST3`). `-DNEURALCHAIN_PLUGIN=OFF` builds the app only. The GitHub workflow in
+`.github/workflows` builds the same and uploads the exe, pdb and plugin.
 
 ASIO (optional): `cmake -B build -DNEURALCHAIN_ASIO_SDK_PATH=C:/SDKs/asiosdk` (folder containing `common\asio.h`).
 On GitHub: Settings > Secrets and variables > Actions > Variables > New repository variable `ASIO_SDK_URL` = the
@@ -197,7 +236,7 @@ The NAM core (NeuralAmpModelerCore v0.6.0, MIT) and Eigen 3.4.0 are fetched at c
 ```
 sudo apt install build-essential cmake ninja-build libasound2-dev libjack-jackd2-dev libfreetype-dev \
   libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
-  libxrender-dev libgl1-mesa-dev
+  libxrender-dev libgl1-mesa-dev libcurl4-openssl-dev
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
@@ -236,10 +275,18 @@ powershell -ExecutionPolicy Bypass -File tools\sync-build.ps1 -Zip "$HOME\Downlo
   (unknown units) are only editable in the plugin window. The first run writes `profiles\*.xml` - with those the
   matching can be tightened.
 - Chains saved by 0.1 / 0.2 (whole-plugin slots) cannot be opened in the module layout.
-- In-process hosting: a plugin that crashes during playback still takes the app down (crash report is written).
+- In-process hosting (the default): a plugin that crashes during playback takes the app down (a crash report is
+  written). The experimental separate-process mode avoids that but is new and untested with Neural DSP plugins.
+- Metronome on its own outputs: only if the interface has them; otherwise the click plays on the main output.
+- Looper: one loop, up to 90 s, one undo level; the loop is lost when the sample rate changes.
+- TONE3000: needs a free TONE3000 account; searches are rate-limited by TONE3000. Tone pictures are not shown yet.
+- VST3 plugin: no plugin scanning inside the DAW (uses the app's list); the metronome, looper, recorder and tuner are
+  shared by all NeuralChain instances in one DAW (one instance per project works best); MIDI clock is replaced by
+  the DAW tempo.
+- A preset change during spillover cuts the previous tails.
 
 ## Roadmap
 
 1. Tune the parameter matching from the profiles
-2. Spillover of delay / reverb tails between presets
-3. Looper, recording, out-of-process plugin hosting, TONE3000 browsing inside the app
+2. Looper locked to the tempo (whole bars), more undo levels
+3. TONE3000 tone pictures and favourites

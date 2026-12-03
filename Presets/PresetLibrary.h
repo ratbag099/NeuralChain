@@ -1,0 +1,37 @@
+#pragma once
+#include "Common.h"
+#include "Audio/ChainEngine.h"
+
+/** 128 presets in 32 banks of 4 (A-D) - the layout of a MIDI controller's patch mode: program change N selects
+    bank N / 4, preset N % 4. Each preset is a .nchain file in %APPDATA%\NeuralChain\presets (B03-B.nchain). */
+class PresetLibrary
+{
+public:
+    static constexpr int numBanks = 32, perBank = 4, numPresets = numBanks * perBank;
+
+    explicit PresetLibrary (File directory);
+
+    void rescan();
+    bool exists (int index) const;
+    String nameOf (int index) const;                 // "" for an empty slot
+    File fileFor (int index) const;
+
+    static int bankOf (int index)                    { return index / perBank; }
+    static int slotOf (int index)                    { return index % perBank; }
+    static String slotLetter (int index)             { return String::charToString ((juce_wchar) ('A' + slotOf (index))); }
+    static String locationText (int index);          // "BANK 03 · PRESET B"
+    static String shortLocation (int index);         // "03B"
+
+    bool save (const ChainEngine&, int index, const String& name);
+    /** Empty string on success. An empty slot is not an error: returns "empty". */
+    String load (ChainEngine&, int index, String& nameOut);
+    bool remove (int index);
+    bool copy (int from, int to);
+
+    const File& getDirectory() const noexcept        { return dir; }
+
+private:
+    File dir;
+    std::array<String, numPresets> names;
+    std::array<bool, numPresets> present {};
+};
