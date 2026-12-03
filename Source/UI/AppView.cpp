@@ -263,7 +263,9 @@ void AppView::showCaptures (SlotProcessor* s)
         return;
 
     captureTarget = s;
-    capturesPanel.show (n->getKind() == NativeBlock::Kind::nam ? CapturesPanel::Kind::nam : CapturesPanel::Kind::ir, n->getFile());
+    const auto use = n->getKind() != NativeBlock::Kind::nam ? CapturesPanel::Use::any
+                   : (s->getSpec().role == ModuleRole::amp ? CapturesPanel::Use::amp : CapturesPanel::Use::pedal);
+    capturesPanel.show (n->getKind() == NativeBlock::Kind::nam ? CapturesPanel::Kind::nam : CapturesPanel::Kind::ir, n->getFile(), use);
     if (openDrawer != capturesDrawer)
         toggleDrawer (capturesDrawer);
 }

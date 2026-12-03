@@ -5,11 +5,14 @@
 
     Records what you hear after the whole chain and the master level, plays the loop back mixed into the output.
     Main switch: RECORD -> PLAY (closes the loop) -> OVERDUB -> PLAY ... ; STOP stops / plays again from the top.
-    One level of undo / redo for the last overdub. Loops can be saved as WAV files and loaded back.
+    Undo / redo for the last three overdubs. Loops can be saved as WAV files and loaded back.
 
-    The loop length is free; it is kept in samples so it can later be locked to the tempo (whole bars).
+    Lock to tempo: closing the loop rounds its length to whole bars of the tempo and beats per bar (the metronome's),
+    recording on until the bar ends (or cutting a few ms when you pressed just after it).
 
-    Memory: three stereo buffers of maxSeconds (base loop + two overdub layers, so undo never has to copy). */
+    Memory: the loop and four overdub layers of maxSeconds each, allocated when the audio starts, so undo never has to
+    copy and nothing is allocated while playing. Folding an old overdub into the loop (or clearing an undone one)
+    happens a little per audio block. */
 class Looper
 {
 public:
@@ -21,6 +24,7 @@ public:
 
     enum class State { empty = 0, recording, playing, overdubbing, stopped };
     static constexpr double maxSeconds = 90.0;
+    static constexpr int undoLevels = 3;
 
     // Commands (message thread; they run at the start of the next audio block)
     void pressMain()                         { post (cmdMain); }
@@ -30,8 +34,9 @@ public:
     void redo()                              { post (cmdRedo); }
 
     State getState() const noexcept          { return (State) state.load(); }
-    bool canUndo() const noexcept            { return undoable.load(); }
-    bool canRedo() const noexcept            { return redoable.load(); }
+    bool canUndo() const noexcept            { return undoable.load() > 0; }
+    bool canRedo() const noexcept            { return redoable.load() > 0; }
+    int getUndoCount() const noexcept        { return undoable.load(); }
     bool hasLoop() const noexcept            { return loopLength.load() > 0; }
     double getLengthSeconds() const noexcept;
     double getPositionSeconds() const noexcept;
@@ -39,6 +44,12 @@ public:
 
     float getLevelDb() const noexcept        { return levelDb.load(); }
     void setLevelDb (float db)               { levelDb = jlimit (-60.0f, 6.0f, db); }
+
+    /** Lock to tempo: the loop becomes whole bars of the tempo (beats per bar from the metronome). Saved globally. */
+    bool isLockedToTempo() const noexcept    { return lockToTempo.load(); }
+    void setLockedToTempo (bool);
+    /** Bars of the loop when locked (0 when free or empty). */
+    int getBars() const noexcept             { return bars.load(); }
 
     /** Writes the loop (all active layers) as a 24-bit WAV. Message thread. Returns an error text or {}. */
     String save (const File&);
@@ -50,6 +61,8 @@ public:
     static void setFolder (const File&);
     /** A new file name in the folder with the date and time. */
     static File newLoopFile();
+    /** Saved loops, newest first. */
+    static Array<File> savedLoops (int maxCount);
 
     /** prepareToPlay of the master stage: allocates the buffers (once per sample rate). */
     void prepare (double sampleRate, int maxBlockSize);
@@ -58,42 +71,52 @@ public:
         play nothing (output muted, e.g. tuner open) - the loop keeps its position. */
     void process (AudioBuffer<float>& buffer, bool audible);
 
-    /** Rendering helpers for tests. */
     int getLoopLengthSamples() const noexcept    { return loopLength.load(); }
 
 private:
-    Looper() = default;
+    Looper();
 
     enum Command { cmdMain = 1, cmdStop, cmdClear, cmdUndo, cmdRedo };
+    static constexpr int numLayers = undoLevels + 1;
+    enum class LayerUse { free, kept, cleaning };
+
     void post (int);
     void handle (int command);
     void startOverdub();
-    void finishMerge (int maxSamples);
-    void closeLoop();
+    void endOverdub();
+    void closeLoop (int length);
+    void resetLayers();
+    void publishUndo();
+    /** Background work: fold the oldest overdub into the loop / clear an undone one, a little per block. */
+    void doCleaning (int maxSamples);
+    int lockedLength (int recorded) const;
 
-    // command queue (message -> audio)
     AbstractFifo fifo { 64 };
     std::array<int, 64> commands {};
     SpinLock postLock;
 
     SpinLock bufferLock;   // held by load / save on the message thread; the audio thread skips a block meanwhile
 
-    AudioBuffer<float> base;            // the loop
-    std::array<AudioBuffer<float>, 2> layers;   // overdubs: the last one (undoable) and the one being merged
+    AudioBuffer<float> base;
+    std::array<AudioBuffer<float>, numLayers> layers;
     int capacity = 0;
     double sr = 0.0;
 
     std::atomic<int> state { (int) State::empty };
-    std::atomic<int> loopLength { 0 }, playPos { 0 }, recPos { 0 };
-    std::atomic<bool> undoable { false }, redoable { false };
+    std::atomic<int> loopLength { 0 }, playPos { 0 }, recPos { 0 }, bars { 0 };
+    std::atomic<int> undoable { 0 }, redoable { 0 };
     std::atomic<float> levelDb { 0.0f };
+    std::atomic<bool> lockToTempo { false };
 
     // audio thread
-    int writeLayer = -1;                  // layer the current overdub writes to
-    int lastLayer = -1;                   // the most recent overdub (undo target)
-    std::array<bool, 2> layerOn { false, false };
-    int mergeLayer = -1, mergePos = 0;    // a layer being folded into the base (or zeroed if it was undone)
-    bool mergeDiscard = false;
+    std::array<LayerUse, numLayers> use {};
+    std::array<bool, numLayers> layerOn {};
+    std::vector<int> stack;      // kept overdubs, oldest first; stack[0 .. top) are on, the rest undone (redo-able)
+    int top = 0;
+    int writeLayer = -1;
+    struct Job { int layer = -1; bool merge = false; int pos = 0; };
+    std::vector<Job> jobs;       // cleaning queue (reserved, no allocation while playing)
+    int closeAt = -1;            // locked loop: recording ends here
     int blendRemaining = 0, blendLength = 0;
     float playGain = 0.0f;
     bool stopping = false;

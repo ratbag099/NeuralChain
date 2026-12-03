@@ -48,6 +48,43 @@ public:
     const bool isHeader, isSelected;
 };
 
+String CapturesPanel::gearTypeOf (const File& f)
+{
+    // the metadata sits at the start of the JSON, before the weights: the first 64 KB are enough
+    static std::map<String, std::pair<int64, String>> cache;
+    const auto key = f.getFullPathName();
+    const auto stamp = f.getLastModificationTime().toMilliseconds();
+    if (auto it = cache.find (key); it != cache.end() && it->second.first == stamp)
+        return it->second.second;
+
+    String gear;
+    if (FileInputStream in (f); in.openedOk())
+    {
+        MemoryBlock head;
+        in.readIntoMemoryBlock (head, 65536);
+        const auto text = head.toString();
+        const int at = text.indexOf ("\"gear_type\"");
+        if (at >= 0)
+        {
+            const auto rest = text.substring (at + 11).fromFirstOccurrenceOf (":", false, false).trimStart();
+            if (rest.startsWithChar ('"'))
+                gear = rest.substring (1).upToFirstOccurrenceOf ("\"", false, false).toLowerCase().trim();
+        }
+    }
+
+    cache[key] = { stamp, gear };
+    return gear;
+}
+
+bool CapturesPanel::fits (const String& gear, Use u)
+{
+    if (u == Use::any || gear.isEmpty())
+        return true;
+    const bool amp = gear.contains ("amp") || gear.contains ("preamp") || gear.contains ("cab") || gear.contains ("rig");
+    const bool pedal = gear.contains ("pedal") || gear.contains ("studio") || gear.contains ("outboard");
+    return u == Use::amp ? amp : (pedal && ! amp);
+}
+
 File CapturesPanel::folderFor (Kind k)
 {
     const auto saved = AppSettings::get().getValue (settingFor (k), String()).toString();
@@ -127,26 +164,29 @@ void CapturesPanel::setOnline (bool on)
     view.setVisible (! on);
     search.setVisible (! on);
     if (on)
-        onlinePanel.show (kind == Kind::ir, folderFor (kind));
+        onlinePanel.show (kind == Kind::ir, folderFor (kind), (int) use);
     resized();
     repaint();
 }
 
 CapturesPanel::~CapturesPanel() = default;
 
-void CapturesPanel::show (Kind k, const File& cur)
+void CapturesPanel::show (Kind k, const File& cur, Use u)
 {
     kind = k;
+    use = k == Kind::nam ? u : Use::any;
     current = cur;
     search.clear();
     rescan();
     if (online)
-        onlinePanel.show (kind == Kind::ir, folderFor (kind));
+        onlinePanel.show (kind == Kind::ir, folderFor (kind), (int) use);
 }
 
 void CapturesPanel::rescan()
 {
     files.clear();
+    unmarked.clear();
+    hiddenOther = 0;
     truncated = false;
 
     const auto folder = folderFor (kind);
@@ -158,12 +198,25 @@ void CapturesPanel::rescan()
                 truncated = true;
                 break;
             }
-            files.add (entry.getFile());
+
+            const auto f = entry.getFile();
+            if (kind == Kind::nam && use != Use::any)
+            {
+                // only captures that fit this block; unmarked ones are listed last
+                const auto gear = gearTypeOf (f);
+                if (! fits (gear, use)) { ++hiddenOther; continue; }
+                if (gear.isEmpty())
+                    unmarked.insert (f);
+            }
+            files.add (f);
         }
 
-    // by sub-folder, then by name
-    std::sort (files.begin(), files.end(), [folder] (const File& a, const File& b)
+    // marked captures first, then by sub-folder, then by name
+    std::sort (files.begin(), files.end(), [this, folder] (const File& a, const File& b)
     {
+        const bool ua = unmarked.count (a) > 0, ub = unmarked.count (b) > 0;
+        if (ua != ub)
+            return ub;
         const auto fa = a.getParentDirectory().getRelativePathFrom (folder), fb = b.getParentDirectory().getRelativePathFrom (folder);
         if (fa != fb)
             return fa.compareNatural (fb) < 0;
@@ -182,7 +235,9 @@ void CapturesPanel::filter()
 
     for (auto& f : files)
     {
-        const auto sub = f.getParentDirectory() == folder ? String() : f.getParentDirectory().getRelativePathFrom (folder);
+        auto sub = f.getParentDirectory() == folder ? String() : f.getParentDirectory().getRelativePathFrom (folder);
+        if (unmarked.count (f) > 0)
+            sub = "Not marked as amp or pedal in the file";
         if (query.isNotEmpty() && ! (sub + " " + f.getFileNameWithoutExtension()).containsIgnoreCase (query))
             continue;
 
@@ -250,7 +305,9 @@ void CapturesPanel::paint (Graphics& g)
     const auto folder = folderFor (kind);
     String info = folder.getFullPathName();
     if (! files.isEmpty())
-        info << "  (" << files.size() << (truncated ? "+" : "") << (kind == Kind::nam ? " captures)" : " IRs)");
+        info << "  (" << files.size() << (truncated ? "+" : "")
+             << (kind == Kind::ir ? " IRs" : (use == Use::amp ? " amp captures" : (use == Use::pedal ? " pedal captures" : " captures")))
+             << (hiddenOther > 0 ? ", " + String (hiddenOther) + (use == Use::amp ? " pedal" : " amp") + " captures hidden" : String()) << ")";
     drawFittedLine (g, info, infoArea.toFloat().withTrimmedRight (10.0f), Justification::centredLeft, Theme::font (16.0f, true), Theme::dim);
 
     if (files.isEmpty() && ! online)

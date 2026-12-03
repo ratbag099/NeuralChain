@@ -145,7 +145,7 @@ public:
             child.kill();
     }
 
-    String launch (double sampleRate, int blockSize)
+    String launch (double sampleRate, int samplesPerBlock)
     {
         const auto pipeName = "nc-" + Uuid().toDashedString();
         if (! createPipe (pipeName, -1, true))
@@ -166,7 +166,7 @@ public:
             out.writeInt (id);
             out.writeString (desc.createXml()->toString());
             out.writeDouble (sampleRate);
-            out.writeInt (blockSize);
+            out.writeInt (samplesPerBlock);
         }), 90000);
 
         if (! reply)
@@ -199,8 +199,8 @@ public:
             addHostedParameter (std::move (p));
         }
 
-        setRateAndBufferSizeDetails (sampleRate, blockSize);
-        audioOut.setSize (2, jmax (blockSize, 64));
+        setRateAndBufferSizeDetails (sampleRate, samplesPerBlock);
+        audioOut.setSize (2, jmax (samplesPerBlock, 64));
         return {};
     }
 
@@ -234,12 +234,12 @@ public:
     const String getName() const override                   { return desc.name; }
     void fillInPluginDescription (PluginDescription& d) const override { d = desc; }
 
-    void prepareToPlay (double sampleRate, int blockSize) override
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override
     {
-        audioOut.setSize (2, jmax (blockSize, 64));
-        outgoing.ensureSize ((size_t) (64 + 2 * jmax (blockSize, 64) * (int) sizeof (float)));
+        audioOut.setSize (2, jmax (samplesPerBlock, 64));
+        outgoing.ensureSize ((size_t) (64 + 2 * jmax (samplesPerBlock, 64) * (int) sizeof (float)));
         const int id = nextId++;
-        request (id, message (Msg::prepare, [&] (MemoryOutputStream& out) { out.writeInt (id); out.writeDouble (sampleRate); out.writeInt (blockSize); }), 20000);
+        request (id, message (Msg::prepare, [&] (MemoryOutputStream& out) { out.writeInt (id); out.writeDouble (sampleRate); out.writeInt (samplesPerBlock); }), 20000);
     }
 
     void releaseResources() override                        { send (message (Msg::release)); }
@@ -484,13 +484,13 @@ String RemoteParam::getText (float v, int maximumLength) const
 //==============================================================================
 RemoteFormat::RemoteFormat (std::unique_ptr<AudioPluginFormat> realFormat) : inner (std::move (realFormat)) {}
 
-void RemoteFormat::createPluginInstance (const PluginDescription& desc, double sampleRate, int blockSize, PluginCreationCallback callback)
+void RemoteFormat::createPluginInstance (const PluginDescription& desc, double sampleRate, int samplesPerBlock, PluginCreationCallback callback)
 {
     // starting the helper and loading the plugin takes a while: off the message thread
-    Thread::launch ([desc, sampleRate, blockSize, callback]
+    Thread::launch ([desc, sampleRate, samplesPerBlock, callback]
     {
         auto instance = std::make_unique<RemotePluginInstance> (desc);
-        const auto error = instance->launch (sampleRate, blockSize);
+        const auto error = instance->launch (sampleRate, samplesPerBlock);
         if (error.isNotEmpty())
             instance = nullptr;
 

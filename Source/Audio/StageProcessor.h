@@ -53,12 +53,12 @@ public:
     // AudioProcessor
     const String getName() const override                  { return kind == Kind::input ? "Input" : (kind == Kind::master ? "Master" : "Level"); }
 
-    void prepareToPlay (double sampleRate, int blockSize) override
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override
     {
         if (kind == Kind::master)
         {
-            Metronome::get().prepare (blockSize);
-            Looper::get().prepare (sampleRate, blockSize);
+            Metronome::get().prepare (samplesPerBlock);
+            Looper::get().prepare (sampleRate, samplesPerBlock);
             Recorder::get().prepare (sampleRate);
         }
 

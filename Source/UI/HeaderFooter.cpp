@@ -92,11 +92,12 @@ void HeaderBar::resized()
     prevButton.setBounds (r.removeFromLeft (52).withSizeKeepingCentre (52, 96));
     r.removeFromLeft (10);
 
-    auto right = r.removeFromRight (288);
-    right = right.withSizeKeepingCentre (288, 124);
-    gatePill = right.removeFromTop (58);
-    right.removeFromTop (8);
-    transposePill = right.removeFromTop (58);
+    // gate and transpose side by side
+    auto right = r.removeFromRight (2 * 232 + 12);
+    right = right.withSizeKeepingCentre (right.getWidth(), 86);
+    gatePill = right.removeFromLeft (232);
+    right.removeFromLeft (12);
+    transposePill = right.removeFromLeft (232);
 
     r.removeFromRight (18);
     nextButton.setBounds (r.removeFromRight (52).withSizeKeepingCentre (52, 96));

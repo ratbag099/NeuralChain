@@ -58,6 +58,7 @@ MainComponent::MainComponent (bool isPlugin)
     engine.setSpillover ((bool) AppSettings::get().getValue ("spillover", true));
     engine.setAutoArrange ((bool) AppSettings::get().getValue ("autoArrange", true));
     Metronome::get().loadFromSettings();
+    Looper::get().setLockedToTempo ((bool) AppSettings::get().getValue ("loopLock", false));
 
     // --- view
     view = std::make_unique<AppView> (engine, catalog, scanner, knownList, deviceManager, *foot, library);
@@ -267,8 +268,11 @@ void MainComponent::ensureDefaultChain()
     if (! core.empty())
     {
         Logger::writeToLog ("Default chain from " + core[0].plugin.name);
-        for (size_t i = 0; i < core.size(); ++i)
-            engine.placeModule (core[i], { 0, 0, 2 + (int) i });
+        // the amp first, then its cab and EQ next to it: they share the amp's instance instead of each loading one
+        std::optional<ModuleSpec> cab, eq;
+        if (core.size() > 1) cab = core[1];
+        if (core.size() > 2) eq = core[2];
+        engine.placeRig (core[0], cab, eq, { 0, 0, 2 });
         Timer::callAfterDelay (1500, [safe = SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->engine.clearDirty(); });
     }
 }
@@ -646,6 +650,8 @@ void MainComponent::showMenu()
     m.addItem (15, "Metronome settings ...");
     m.addItem (16, "Looper and recording ...");
     m.addItem (11, "Save edits when switching presets", true, autoSave);
+    m.addItem (18, "Keep one of each plugin loaded (faster presets, more memory)", true,
+               (bool) AppSettings::get().getValue ("keepOneOfEach", true));
     if (! pluginMode)
         m.addItem (17, "Run plugins in separate processes (experimental, restart)", true,
                    (bool) AppSettings::get().getValue ("outOfProcess", false));
@@ -677,6 +683,10 @@ void MainComponent::showMenu()
             case 14: safe->view->showPluginPresets(); break;
             case 15: safe->view->openMetronome(); break;
             case 16: safe->view->openLooper(); break;
+            case 18:
+                AppSettings::get().setValue ("keepOneOfEach", ! (bool) AppSettings::get().getValue ("keepOneOfEach", true));
+                safe->updateWarmPlugins();
+                break;
             case 17:
             {
                 const bool on = ! (bool) AppSettings::get().getValue ("outOfProcess", false);
@@ -873,5 +883,31 @@ void MainComponent::rebuildCatalog()
                         + String ((int) catalog.forRole (ModuleRole::amp).size()) + " amps, "
                         + String ((int) catalog.forRole (ModuleRole::pre).size()) + " pre FX, "
                         + String ((int) catalog.forRole (ModuleRole::post).size()) + " post FX");
+    updateWarmPlugins();
+}
+
+void MainComponent::updateWarmPlugins()
+{
+    // one spare instance of every Neural DSP plugin stays loaded: no preset waits for a plugin's first instance
+    // (costs memory; loaded in the background after the first preset)
+    std::vector<ModuleSpec> warm;
+    if ((bool) AppSettings::get().getValue ("keepOneOfEach", true))
+    {
+        StringArray seen;
+        for (auto role : { ModuleRole::amp, ModuleRole::cab, ModuleRole::eq, ModuleRole::pre, ModuleRole::post })
+            for (auto& e : catalog.forRole (role))
+                if (! e.spec.isNative() && ! seen.contains (e.spec.plugin.fileOrIdentifier))
+                {
+                    seen.add (e.spec.plugin.fileOrIdentifier);
+                    warm.push_back (e.spec);
+                }
+    }
+
+    // after the start-up preset, so it is not slowed down
+    Timer::callAfterDelay (warm.empty() ? 0 : 4000, [safe = SafePointer<MainComponent> (this), warm]
+    {
+        if (safe != nullptr)
+            safe->engine.setWarmPlugins (warm);
+    });
 }
 

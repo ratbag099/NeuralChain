@@ -84,7 +84,7 @@ public:
 
     bool isLoading() const noexcept                              { return pendingLoads > 0 || loadingPreset; }
     /** True while the previous preset is still playing (gapless change / spillover tails). */
-    bool hasOutgoing() const noexcept                            { return ! outgoing.empty(); }
+    bool hasOutgoing() const noexcept                            { return ! outgoing.empty() || ! tails.empty(); }
     /** The audio graph (tests and the plugin version drive it without an audio device). */
     AudioProcessorGraph& getGraph() noexcept                     { return graph; }
     /** While a preset loads: blocks placed so far / blocks in the preset. */
@@ -132,6 +132,9 @@ public:
     /** Loads instances in the background (as spares) for presets that may come next, so changing to them is
         quick. 'chains' = saved presets (XML). Runs one instance at a time while nothing else loads. */
     void prepareInstancesFor (const std::vector<std::unique_ptr<XmlElement>>& chains);
+    /** Keep one spare instance of each of these plugins loaded (loaded in the background, kept by the spare trimming),
+        so a preset never waits for the first instance of a plugin. Empty = off. */
+    void setWarmPlugins (std::vector<ModuleSpec>);
 
     /** Amp / cab / EQ link: the cab and EQ blocks of the same plugin in the amp's row follow its channel. */
     bool isRigLinked() const noexcept                            { return rigLinked; }
@@ -284,7 +287,7 @@ private:
     static void unlink (SlotProcessor*);
 
     // gapless
-    void connectChain (const std::vector<Block>&, int side);
+    void connectChain (const std::vector<Block>&, int side, bool path2);
     void startCrossfade();
     void watchSpillover (int gen, int ticks, int quietTicks);
     void releaseOutgoing();
@@ -319,15 +322,24 @@ private:
     Node::Ptr ioInNode, ioOutNode, masterNode;
     std::array<Node::Ptr, numPaths> inputNodes, pathOutNodes;
     // per side (live preset / outgoing preset of a gapless change): lane levels and the crossfade stage
-    std::array<std::array<std::array<Node::Ptr, 2>, numPaths>, 2> laneGainNodes;
-    std::array<std::array<Node::Ptr, numPaths>, 2> fadeNodes;
+    // three sides: the live preset, the previous one (crossfading / spilling) and an older one whose tails still ring
+    static constexpr int numSides = 3;
+    std::array<std::array<std::array<Node::Ptr, 2>, numPaths>, numSides> laneGainNodes;
+    std::array<std::array<Node::Ptr, numPaths>, numSides> fadeNodes;
     // per side: the guitar feeding that side's chain (shut for the old preset while its tails spill over)
-    std::array<std::array<Node::Ptr, numPaths>, 2> feedNodes;
-    std::array<std::array<StageProcessor*, numPaths>, 2> feeds {};
+    std::array<std::array<Node::Ptr, numPaths>, numSides> feedNodes;
+    std::array<std::array<StageProcessor*, numPaths>, numSides> feeds {};
     Node::Ptr clickNode;
     std::array<StageProcessor*, numPaths> inputs {}, pathOut {};
-    std::array<std::array<std::array<StageProcessor*, 2>, numPaths>, 2> laneGainSides {};
-    std::array<std::array<StageProcessor*, numPaths>, 2> fades {};
+    std::array<std::array<std::array<StageProcessor*, 2>, numPaths>, numSides> laneGainSides {};
+    std::array<std::array<StageProcessor*, numPaths>, numSides> fades {};
+    int outSide = 1;                     // side of 'outgoing'
+    bool spilling = false;               // 'outgoing' no longer gets the guitar, its tails ring out
+    struct Tail { std::vector<Block> blocks; int side = 0; bool path2 = false; int id = 0; };
+    std::vector<Tail> tails;             // older presets whose tails still ring (a quick second change)
+    int nextTailId = 1;
+    void watchTail (int id, int ticks, int quietTicks);
+    void releaseTail (int id);
     int liveSide = 0;
     StageProcessor* liveLane (int path, int branch) const        { return laneGainSides[(size_t) liveSide][(size_t) path][(size_t) branch]; }
     StageProcessor* masterProc = nullptr;
@@ -340,6 +352,8 @@ private:
     std::set<int> promoting;             // guests that are getting an instance of their own
     bool shareInstances = true, regroupPending = false, gapless = true, spillover = true, autoArrange = true;
     std::vector<std::vector<LoadItem>> toPrepare;   // presets whose instances are being loaded in the background
+    std::vector<ModuleSpec> warmPlugins;            // one spare of each of these is kept loaded
+    bool isLastWarmSpare (const Block&) const;
     bool preparing = false;
     std::map<String, MemoryBlock> defaultStates;   // plugin id -> state of a fresh instance
     std::shared_ptr<std::vector<LoadItem>> pendingItems;

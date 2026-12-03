@@ -244,39 +244,16 @@ void GridView::paint (Graphics& g)
             }
         }
 
-    // --- shared instances: a bar joins the blocks that run in one plugin instance
-    for (int r = 0; r < ChainEngine::numRows; ++r)
-    {
-        SlotProcessor* prev = nullptr;
-        int prevCol = -1;
-
-        for (int c = 0; c < ChainEngine::numCols; ++c)
-        {
-            auto* s = engine.getAt ({ path, r, c });
-            if (s == nullptr || (dragging && s == pressed))
-                continue;
-
-            auto rootOf = [] (SlotProcessor* p) { return p->isGuest() ? p->getHost() : (p->getGuests().empty() ? nullptr : p); };
-
-            if (prev != nullptr && rootOf (s) != nullptr && rootOf (s) == rootOf (prev))
-            {
-                const auto a = cellArea (r, prevCol), b = cellArea (r, c);
-                auto bar = Rectangle<float>::leftTopRightBottom (a.getRight() - 14.0f, a.getBottom() - 12.0f,
-                                                                 b.getX() + 14.0f, a.getBottom() - 6.0f);
-                g.setColour (Theme::shared);
-                g.fillRoundedRectangle (bar, 3.0f);
-            }
-
-            prev = s;
-            prevCol = c;
-        }
-    }
-
     if (dragging && pressed != nullptr)
     {
         auto r = cellArea (0, 0).withPosition (dragPos - dragOffset);
         paintTile (g, pressed, r, 0.85f);
     }
+
+    // --- shared instances: ropes between the blocks that run in one plugin instance
+    if (! ropesStarted)
+        syncRopes();   // first paint (or no display refresh yet): the ropes start at rest
+    paintRopes (g);
 
     if (engine.isLoading())
     {
@@ -307,6 +284,7 @@ void GridView::mouseDown (const MouseEvent& e)
     pressed = pressedCell ? engine.getAt ({ path, pressedCell->first, pressedCell->second }) : nullptr;
     pressedLed = false;
     dragging = false;
+    dragSnapped = false;
     longPressFired = false;
     downTime = Time::getMillisecondCounter();
 
@@ -347,6 +325,7 @@ void GridView::mouseUp (const MouseEvent& e)
     const bool wasDragging = dragging;
     pressed = nullptr;
     dragging = false;
+    dragSnapped = false;
     repaint();
 
     if (longPressFired)
@@ -391,5 +370,221 @@ void GridView::mouseUp (const MouseEvent& e)
     else if (onAddBlock)
     {
         onAddBlock ({ path, pressedCell->first, pressedCell->second });
+    }
+}
+
+//==============================================================================
+// Ropes
+
+namespace
+{
+    constexpr int ropePoints = 12;
+    constexpr float ropeSag = 16.0f, ropeOpacity = 0.3f, ropeGravity = 0.45f;
+
+    /** Length of a rope spanning 'd' that hangs 'sag' deep in the middle (parabola arc). */
+    float ropeLength (float d, float sag)
+    {
+        float len = 0.0f, px = 0.0f, py = 0.0f;
+        for (int i = 1; i <= 48; ++i)
+        {
+            const float x = d * (float) i / 48.0f, y = 4.0f * sag * x * (d - x) / jmax (1.0f, d * d);
+            len += std::hypot (x - px, y - py);
+            px = x;
+            py = y;
+        }
+        return len;
+    }
+
+    SlotProcessor* rootOf (SlotProcessor* p)
+    {
+        return p->isGuest() ? p->getHost() : (p->getGuests().empty() ? nullptr : p);
+    }
+}
+
+Rectangle<float> GridView::tileRect (SlotProcessor* s) const
+{
+    if (dragging && s == pressed)
+        return cellArea (0, 0).withPosition (dragPos - dragOffset);
+    if (auto pos = engine.positionOf (s); pos && pos->path == path)
+        return cellArea (pos->row, pos->col);
+    return {};
+}
+
+std::vector<std::pair<SlotProcessor*, SlotProcessor*>> GridView::wantedLinks() const
+{
+    // neighbours in a row (empty cells skipped) that run in the same instance; a dragged block that tore its ropes
+    // is left out, so its neighbours tie up
+    std::vector<std::pair<SlotProcessor*, SlotProcessor*>> out;
+    for (int r = 0; r < ChainEngine::numRows; ++r)
+    {
+        SlotProcessor* prev = nullptr;
+        for (int c = 0; c < ChainEngine::numCols; ++c)
+        {
+            auto* s = engine.getAt ({ path, r, c });
+            if (s == nullptr || (dragging && dragSnapped && s == pressed))
+                continue;
+            if (prev != nullptr && rootOf (s) != nullptr && rootOf (s) == rootOf (prev))
+                out.push_back ({ prev, s });
+            prev = s;
+        }
+    }
+    return out;
+}
+
+void GridView::snapRope (Rope& r)
+{
+    // breaks in the middle: each half stays tied to its block, falls and fades
+    const auto mid = r.pts.size() / 2;
+    Rope left, right;
+    left.a = r.a;
+    left.pts.assign (r.pts.begin(), r.pts.begin() + (long) mid + 1);
+    left.old.assign (r.old.begin(), r.old.begin() + (long) mid + 1);
+    right.b = r.b;
+    right.pts.assign (r.pts.begin() + (long) mid, r.pts.end());
+    right.old.assign (r.old.begin() + (long) mid, r.old.end());
+    for (auto* h : { &left, &right })
+    {
+        h->seg = r.seg;
+        h->half = true;
+        h->limit = 1.0e9f;
+    }
+    r.dead = true;
+    ropes.push_back (std::move (left));
+    ropes.push_back (std::move (right));
+}
+
+void GridView::syncRopes()
+{
+    const auto want = wantedLinks();
+
+    for (auto& r : ropes)
+        if (! r.half && ! r.dead
+            && std::none_of (want.begin(), want.end(), [&] (auto& w) { return w.first == r.a && w.second == r.b; }))
+        {
+            if (engine.contains (r.a) && engine.contains (r.b))
+                snapRope (r);
+            else
+                r.dead = true;   // a block went away
+        }
+
+    for (auto& [a, b] : want)
+        if (std::none_of (ropes.begin(), ropes.end(), [&] (const Rope& r) { return ! r.half && ! r.dead && r.a == a && r.b == b; }))
+        {
+            const auto ta = tileRect (a), tb = tileRect (b);
+            const Point<float> p1 (ta.getRight() - 9.0f, ta.getBottom() - 7.0f), p2 (tb.getX() + 9.0f, tb.getBottom() - 7.0f);
+            const float d = p1.getDistanceFrom (p2);
+
+            Rope r;
+            r.a = a;
+            r.b = b;
+            r.seg = ropeLength (d, ropeSag) / (float) (ropePoints - 1);
+            r.limit = ropeLength (d, ropeSag) + 150.0f;
+            r.grow = ropesStarted ? 0.0f : 1.0f;   // ties on visibly, except when the view first appears
+            for (int i = 0; i < ropePoints; ++i)
+            {
+                const float t = (float) i / (float) (ropePoints - 1);
+                const Point<float> p (p1.x + (p2.x - p1.x) * t, p1.y + (p2.y - p1.y) * t + 4.0f * ropeSag * t * (1.0f - t));
+                r.pts.push_back (p);
+                r.old.push_back (p);
+            }
+            ropes.push_back (std::move (r));
+        }
+
+    ropes.erase (std::remove_if (ropes.begin(), ropes.end(), [] (const Rope& r) { return r.dead || r.fade <= 0.0f; }), ropes.end());
+    ropesStarted = true;
+}
+
+void GridView::stepRopes()
+{
+    if (! isShowing())
+        return;
+
+    syncRopes();
+    float motion = 0.0f;
+    bool anim = dragging;
+
+    for (auto& r : ropes)
+    {
+        const size_t n = r.pts.size();
+        for (size_t i = 0; i < n; ++i)
+        {
+            auto& p = r.pts[i];
+            auto& o = r.old[i];
+            const auto v = (p - o) * 0.985f;
+            o = p;
+            p += v + Point<float> (0.0f, ropeGravity);
+        }
+
+        const auto ta = r.a != nullptr ? tileRect (r.a) : Rectangle<float>();
+        const auto tb = r.b != nullptr ? tileRect (r.b) : Rectangle<float>();
+        const bool pinA = r.a != nullptr && ! ta.isEmpty(), pinB = r.b != nullptr && ! tb.isEmpty();
+        const Point<float> pa (ta.getRight() - 9.0f, ta.getBottom() - 7.0f), pb (tb.getX() + 9.0f, tb.getBottom() - 7.0f);
+        const float seg = r.seg * (r.half ? 1.0f : jmax (0.05f, r.grow));
+
+        for (int k = 0; k < 16; ++k)
+        {
+            if (pinA) r.pts.front() = pa;
+            if (pinB) r.pts.back() = pb;
+            for (size_t i = 1; i < n; ++i)
+            {
+                auto& p = r.pts[i - 1];
+                auto& q = r.pts[i];
+                const auto delta = q - p;
+                const float d = jmax (1.0e-4f, delta.getDistanceFromOrigin());
+                const auto corr = delta * ((d - seg) / d * 0.5f);
+                const bool fixP = i - 1 == 0 && pinA, fixQ = i == n - 1 && pinB;
+                if (fixP && fixQ) continue;
+                if (fixP)      q -= corr * 2.0f;
+                else if (fixQ) p += corr * 2.0f;
+                else           { p += corr; q -= corr; }
+            }
+        }
+
+        for (size_t i = 0; i < n; ++i)
+            motion = jmax (motion, r.pts[i].getDistanceFrom (r.old[i]));
+
+        if (r.grow < 1.0f) { r.grow = jmin (1.0f, r.grow + 0.06f); anim = true; }
+        if (r.half)        { r.fade -= 0.02f; anim = true; }
+
+        // a dragged block pulled its rope past the limit: it snaps, the neighbours tie up
+        if (! r.half && pinA && pinB && dragging && (r.a == pressed || r.b == pressed) && pa.getDistanceFrom (pb) > r.limit)
+        {
+            dragSnapped = true;
+            snapRope (r);
+        }
+    }
+
+    if (anim || motion > 0.03f)
+        repaint();
+}
+
+void GridView::paintRopes (Graphics& g)
+{
+    for (auto& r : ropes)
+    {
+        if (r.dead || r.pts.size() < 2)
+            continue;
+
+        const float alpha = ropeOpacity * jlimit (0.0f, 1.0f, r.fade) * (r.half ? 1.0f : jmin (1.0f, 0.3f + r.grow));
+        Path path;
+        path.startNewSubPath (r.pts.front());
+        for (size_t i = 1; i + 1 < r.pts.size(); ++i)
+            path.quadraticTo (r.pts[i], (r.pts[i] + r.pts[i + 1]) * 0.5f);
+        path.lineTo (r.pts.back());
+
+        g.setColour (Theme::shared.darker (0.9f).withAlpha (alpha));
+        g.strokePath (path, PathStrokeType (7.0f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setColour (Theme::shared.withAlpha (alpha));
+        g.strokePath (path, PathStrokeType (5.0f, PathStrokeType::curved, PathStrokeType::rounded));
+
+        for (auto [blk, pt] : { std::make_pair (r.a, r.pts.front()), std::make_pair (r.b, r.pts.back()) })
+            if (blk != nullptr)
+            {
+                auto ring = Rectangle<float> (9.0f, 9.0f).withCentre (pt);
+                g.setColour (Theme::card.withAlpha (alpha * 2.0f));
+                g.fillEllipse (ring);
+                g.setColour (Theme::shared.withAlpha (alpha));
+                g.drawEllipse (ring, 2.2f);
+            }
     }
 }

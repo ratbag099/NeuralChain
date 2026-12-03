@@ -124,7 +124,7 @@ public:
 
     //==============================================================================
     const String getName() const override                  { return spec.plugin.name + " / " + spec.title(); }
-    void prepareToPlay (double sampleRate, int blockSize) override;
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& l) const override;
     void processBlock (AudioBuffer<float>&, MidiBuffer&) override;

@@ -252,13 +252,20 @@ LooperBox::LooperBox()
     level.onChange = [] (float v) { Looper::get().setLevelDb (v * 66.0f - 60.0f); };
     addAndMakeVisible (level);
 
-    for (auto* b : { &saveButton, &loadButton, &loopFolderButton, &recordButton, &recFolderButton })
+    lockButton.setToggleState (looper.isLockedToTempo(), dontSendNotification);
+    lockButton.onClick = [this]
+    {
+        Looper::get().setLockedToTempo (lockButton.getToggleState());
+        AppSettings::get().setValue ("loopLock", lockButton.getToggleState());
+    };
+
+    for (auto* b : { &saveButton, &loadButton, &loopFolderButton, &recordButton, &recFolderButton, &lockButton })
     {
         b->setFontSize (16.0f);
         addAndMakeVisible (*b);
     }
 
-    saveButton.onClick = [this] { if (onSaveLoop) onSaveLoop(); };
+    saveButton.onClick = [this] { if (onSaveLoop) onSaveLoop(); Timer::callAfterDelay (300, [safe = SafePointer<LooperBox> (this)] { if (safe != nullptr) safe->rebuildLibrary(); }); };
 
     loadButton.onClick = [this]
     {
@@ -284,7 +291,7 @@ LooperBox::LooperBox()
             if (safe != nullptr && fc.getResult().isDirectory())
             {
                 Looper::setFolder (fc.getResult());
-                safe->repaint();
+                safe->rebuildLibrary();
             }
         });
     };
@@ -297,9 +304,31 @@ LooperBox::LooperBox()
         f.startAsProcess();
     };
 
-    setSize (640, 420);
+    setSize (640, 560);
+    rebuildLibrary();
     refresh();
     startTimerHz (10);
+}
+
+void LooperBox::rebuildLibrary()
+{
+    library.clear();
+    for (auto& f : Looper::savedLoops (6))
+    {
+        auto* b = library.add (new BarButton (f.getFileNameWithoutExtension().fromFirstOccurrenceOf ("Loop ", false, false).isNotEmpty()
+                                                  ? f.getFileNameWithoutExtension().fromFirstOccurrenceOf ("Loop ", false, false)
+                                                  : f.getFileNameWithoutExtension()));
+        b->setFontSize (14.0f);
+        b->onClick = [this, f]
+        {
+            const auto error = Looper::get().load (f);
+            if (onMessage)
+                onMessage (error.isNotEmpty() ? error : "Loop loaded: " + f.getFileName() + " - press PLAY");
+            refresh();
+        };
+        addAndMakeVisible (b);
+    }
+    resized();
 }
 
 void LooperBox::refresh()
@@ -313,6 +342,7 @@ void LooperBox::refresh()
     stopButton.setButtonText (s == Looper::State::stopped ? "PLAY" : "STOP");
     stopButton.setEnabled (s != Looper::State::empty);
     undoButton.setEnabled (looper.canUndo());
+    undoButton.setButtonText (looper.getUndoCount() > 1 ? "UNDO " + String (looper.getUndoCount()) : String ("UNDO"));
     redoButton.setEnabled (looper.canRedo());
     clearButton.setEnabled (s != Looper::State::empty);
     saveButton.setEnabled (looper.hasLoop());
@@ -321,7 +351,8 @@ void LooperBox::refresh()
     {
         case Looper::State::empty:       statusText = "Empty - REC starts a loop, press again to close it"; break;
         case Looper::State::recording:   statusText = "Recording  " + mmss (looper.getRecordedSeconds()) + "  (max " + mmss (Looper::maxSeconds) + ")"; break;
-        case Looper::State::playing:     statusText = "Playing  " + mmss (looper.getPositionSeconds()) + " / " + mmss (looper.getLengthSeconds()); break;
+        case Looper::State::playing:     statusText = "Playing  " + mmss (looper.getPositionSeconds()) + " / " + mmss (looper.getLengthSeconds())
+                                                      + (looper.getBars() > 0 ? "  (" + String (looper.getBars()) + (looper.getBars() == 1 ? " bar)" : " bars)") : String()); break;
         case Looper::State::overdubbing: statusText = "Overdubbing  " + mmss (looper.getPositionSeconds()) + " / " + mmss (looper.getLengthSeconds()); break;
         case Looper::State::stopped:     statusText = "Stopped  (" + mmss (looper.getLengthSeconds()) + " loop)"; break;
     }
@@ -363,6 +394,10 @@ void LooperBox::resized()
     level.setBounds (lv);
     r.removeFromTop (14);
 
+    auto lockRow = r.removeFromTop (44);
+    lockButton.setBounds (lockRow.removeFromLeft (220));
+    r.removeFromTop (12);
+
     auto files = r.removeFromTop (52);
     const int fw = (files.getWidth() - 20) / 3;
     saveButton.setBounds (files.removeFromLeft (fw));
@@ -370,7 +405,18 @@ void LooperBox::resized()
     loadButton.setBounds (files.removeFromLeft (fw));
     files.removeFromLeft (10);
     loopFolderButton.setBounds (files);
-    r.removeFromTop (22);
+    r.removeFromTop (8);
+
+    // the latest saved loops, tap to load
+    libraryLabel = r.removeFromTop (library.isEmpty() ? 0 : 24);
+    if (! library.isEmpty())
+    {
+        auto lib = r.removeFromTop (92);
+        const int lw = (lib.getWidth() - 20) / 3;
+        for (int i = 0; i < library.size(); ++i)
+            library[i]->setBounds (lib.getX() + (i % 3) * (lw + 10), lib.getY() + (i / 3) * 48, lw, 42);
+    }
+    r.removeFromTop (14);
 
     auto rec = r.removeFromTop (52);
     recordButton.setBounds (rec.removeFromLeft (rec.getWidth() / 2 + 60));
@@ -383,6 +429,8 @@ void LooperBox::paint (Graphics& g)
 {
     drawFittedLine (g, statusText, statusArea.toFloat(), Justification::centredLeft, Theme::font (20.0f, true), Theme::text);
     label (g, "LOOP LEVEL", levelLabel);
+    if (! library.isEmpty())
+        label (g, "SAVED LOOPS", libraryLabel);
     drawFittedLine (g, recordText, recordArea.toFloat(), Justification::centredLeft, Theme::font (14.0f, true), Theme::dim);
 
     // loop progress line under the status

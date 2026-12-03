@@ -37,6 +37,7 @@ private:
 
     void preferAsioOnFirstRun();
     void rebuildCatalog();
+    void updateWarmPlugins();
     void ensureDefaultChain();
 
     // presets

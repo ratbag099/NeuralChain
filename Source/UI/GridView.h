@@ -21,7 +21,7 @@ public:
     explicit GridView (ChainEngine&);
     ~GridView() override;
 
-    void setPath (int p)                           { path = p; repaint(); }
+    void setPath (int p)                           { path = p; ropes.clear(); ropesStarted = false; repaint(); }
     int getPath() const noexcept                   { return path; }
     void setHighlighted (SlotProcessor* s)         { highlighted = s; repaint(); }
 
@@ -46,6 +46,30 @@ private:
     Rectangle<float> rowLabelArea (int row) const;
     void paintTile (Graphics&, SlotProcessor*, Rectangle<float>, float alpha);
     static Rectangle<float> ledArea (Rectangle<float> tile);
+
+    /** The rope between blocks that share one plugin instance: from a block's bottom-right corner to the next block's
+        bottom-left corner, hanging 16 px deep whatever its length. A small rope simulation (verlet): dragging a block
+        stretches its ropes, past a limit they snap (the halves fall and fade) and the neighbours tie up; dropped next to
+        blocks it shares with, it ties on again. */
+    struct Rope
+    {
+        SlotProcessor* a = nullptr;   // the block on the left (pinned at its bottom-right corner); null when free
+        SlotProcessor* b = nullptr;   // the block on the right (bottom-left corner); null when free
+        std::vector<Point<float>> pts, old;
+        float seg = 1.0f, limit = 200.0f, grow = 1.0f, fade = 1.0f;
+        bool half = false;            // a snapped half: falls and fades
+        bool dead = false;
+    };
+    std::vector<std::pair<SlotProcessor*, SlotProcessor*>> wantedLinks() const;
+    Rectangle<float> tileRect (SlotProcessor*) const;
+    void syncRopes();
+    void stepRopes();
+    void snapRope (Rope&);
+    void paintRopes (Graphics&);
+
+    std::vector<Rope> ropes;
+    bool ropesStarted = false, dragSnapped = false;
+    VBlankAttachment vblank { this, [this] { stepRopes(); } };
 
     ChainEngine& engine;
     int path = 0;

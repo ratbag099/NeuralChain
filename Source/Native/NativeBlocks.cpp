@@ -226,10 +226,10 @@ void NamBlock::install (std::unique_ptr<nam::DSP> dsp, const File& f, double rat
     old.reset();   // freed here, not on the audio thread
 }
 
-void NamBlock::prepareToPlay (double sampleRate, int blockSize)
+void NamBlock::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
-    maxBlock = jmax (16, blockSize);
+    maxBlock = jmax (16, samplesPerBlock);
     mono.assign ((size_t) jmax (4096, maxBlock), 0.0f);
     lastIn = lastOut = 1.0f;
     lastTone.fill (-1.0f);
@@ -353,10 +353,10 @@ void IrBlock::loadFile (const File& f)
     Logger::writeToLog ("IR: loaded " + f.getFullPathName());
 }
 
-void IrBlock::prepareToPlay (double sampleRate, int blockSize)
+void IrBlock::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
-    convolution.prepare ({ sr, (uint32) jmax (16, blockSize), 2 });
+    convolution.prepare ({ sr, (uint32) jmax (16, samplesPerBlock), 2 });
     for (auto& f : filters)
         f.reset();
     lastLow = lastHigh = -1.0f;

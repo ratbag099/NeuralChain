@@ -73,7 +73,7 @@ public:
 
     void loadFile (const File&) override;
 
-    void prepareToPlay (double sampleRate, int blockSize) override;
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
     void processBlock (AudioBuffer<float>&, MidiBuffer&) override;
 
@@ -107,7 +107,7 @@ public:
 
     void loadFile (const File&) override;
 
-    void prepareToPlay (double sampleRate, int blockSize) override;
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override                         { convolution.reset(); }
     void processBlock (AudioBuffer<float>&, MidiBuffer&) override;
 

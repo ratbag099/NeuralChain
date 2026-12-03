@@ -3,7 +3,6 @@
 namespace
 {
     const String dot = String (CharPointer_UTF8 (" \xc2\xb7 "));
-    const StringArray gearKeys { "", "amp", "amp-cab", "pedal", "outboard" };
 
     String gearTitle (const String& g)
     {
@@ -31,6 +30,8 @@ public:
     Row (String t, String s) : title (std::move (t)), sub (std::move (s)) {}
 
     std::function<void()> onTap;
+    Image picture;
+    bool hasPictureSlot = false;
 
     void paint (Graphics& g) override
     {
@@ -42,6 +43,20 @@ public:
         g.drawRoundedRectangle (r, 14.0f, 1.0f);
 
         auto text = r.reduced (18.0f, 10.0f);
+        if (hasPictureSlot)
+        {
+            auto pic = r.reduced (8.0f).removeFromLeft (r.getHeight() - 16.0f);
+            text = text.withTrimmedLeft (pic.getWidth() - 4.0f);
+            Path clip;
+            clip.addRoundedRectangle (pic, 10.0f);
+            g.saveState();
+            g.reduceClipRegion (clip);
+            g.setColour (Theme::sunken);
+            g.fillRect (pic);
+            if (picture.isValid())
+                g.drawImage (picture, pic, RectanglePlacement::centred | RectanglePlacement::fillDestination);
+            g.restoreState();
+        }
         drawFittedLine (g, title, text.removeFromTop (text.getHeight() * 0.55f), Justification::bottomLeft, Theme::font (19.0f, true), Theme::text);
         drawFittedLine (g, sub, text, Justification::topLeft, Theme::font (14.5f, true), Theme::dim);
     }
@@ -76,7 +91,9 @@ Tone3000Panel::Tone3000Panel()
     arch.onChange = [this] (int i) { query.architecture = i == 0 ? "2" : "1"; runSearch (false); };
     addChildComponent (arch);
 
-    for (auto* b : { &signInButton, &cancelButton, &signOutButton, &backButton, &moreButton, &catalogButton, &openPageButton })
+    favButton.onClick = [this] { query.favourites = favButton.getToggleState(); runSearch (false); };
+
+    for (auto* b : { &signInButton, &cancelButton, &signOutButton, &backButton, &moreButton, &catalogButton, &openPageButton, &favButton })
     {
         b->setFontSize (15.0f);
         addChildComponent (*b);
@@ -126,12 +143,23 @@ Tone3000Panel::~Tone3000Panel()
     Tone3000::get().cancelSignIn();
 }
 
-void Tone3000Panel::show (bool isIr, const File& f)
+void Tone3000Panel::show (bool isIr, const File& f, int blockUse)
 {
-    const bool kindChanged = isIr != ir || tones.empty();
+    const bool kindChanged = isIr != ir || blockUse != use || tones.empty();
     ir = isIr;
+    use = blockUse;
     folder = f;
     query.format = ir ? "ir" : "nam";
+
+    // only gear that fits the block: an amp block gets amps and full rigs, a pedal block pedals
+    if (kindChanged)
+    {
+        if (use == 1)      { gear.setItems ({ "AMP + FULL RIG", "AMP", "FULL RIG" });  gearKeys = { "amp_amp-cab", "amp", "amp-cab" }; }
+        else if (use == 2) { gear.setItems ({ "PEDAL", "OUTBOARD", "BOTH" });          gearKeys = { "pedal", "outboard", "pedal_outboard" }; }
+        else               { gear.setItems ({ "ALL", "AMP", "FULL RIG", "PEDAL", "OUTBOARD" }); gearKeys = { "", "amp", "amp-cab", "pedal", "outboard" }; }
+        gear.setSelected (0);
+        query.gear = ir ? String() : gearKeys[0];
+    }
 
     if (! Tone3000::get().isSignedIn())
     {
@@ -153,6 +181,7 @@ void Tone3000Panel::setView (View v)
     signInButton.setVisible (v == View::signedOut);
     cancelButton.setVisible (v == View::code);
     search.setVisible (v == View::tones);
+    favButton.setVisible (v == View::tones);
     gear.setVisible (v == View::tones && ! ir);
     arch.setVisible (v == View::tones && ! ir);
     backButton.setVisible (v == View::models);
@@ -180,7 +209,7 @@ void Tone3000Panel::runSearch (bool more)
     query.text = search.getText();
     query.page = more ? query.page + 1 : 1;
     busy = true;
-    status = more ? "Loading more ..." : (query.text.trim().isEmpty() ? "Trending on TONE3000 ..." : "Searching ...");
+    status = more ? "Loading more ..." : (query.favourites ? "Your favourites ..." : (query.text.trim().isEmpty() ? "Trending on TONE3000 ..." : "Searching ..."));
     repaint();
 
     const int id = ++requestId;
@@ -280,8 +309,24 @@ void Tone3000Panel::rebuildRows()
             if (t.models > 0)    sub << dot << t.models << (t.models == 1 ? " model" : " models");
             if (t.downloads > 0) sub << dot << compact (t.downloads) << " downloads";
 
-            auto* row = rows.add (new Row (t.title, sub));
+            auto* row = rows.add (new Row ((t.favourite ? String (CharPointer_UTF8 ("\xe2\x98\x85 ")) : String()) + t.title, sub));
             row->onTap = [this, t] { openTone (t); };
+            row->hasPictureSlot = true;
+            if (t.imageUrl.isNotEmpty())
+            {
+                if (auto it = images.find (t.imageUrl); it != images.end())
+                    row->picture = it->second;
+                else
+                {
+                    images[t.imageUrl] = Image();   // loading
+                    Tone3000::get().fetchImage (t.imageUrl, [safe = SafePointer<Tone3000Panel> (this), url = t.imageUrl] (Image img)
+                    {
+                        if (safe == nullptr) return;
+                        safe->images[url] = img;
+                        if (safe->view == View::tones) safe->rebuildRows();
+                    });
+                }
+            }
             holder.addAndMakeVisible (row);
         }
     }
@@ -345,7 +390,9 @@ void Tone3000Panel::resized()
     auto h = headerArea;
     if (view == View::tones)
     {
-        search.setBounds (h.removeFromLeft (jmin (360, h.getWidth() / 3)));
+        search.setBounds (h.removeFromLeft (jmin (300, h.getWidth() / 4)));
+        h.removeFromLeft (10);
+        favButton.setBounds (h.removeFromLeft (170));
         h.removeFromLeft (10);
         if (! ir)
         {

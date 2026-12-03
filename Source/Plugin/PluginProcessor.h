@@ -19,7 +19,7 @@ public:
     ~NeuralChainPlugin() override;
 
     const String getName() const override                 { return "NeuralChain"; }
-    void prepareToPlay (double sampleRate, int blockSize) override;
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (AudioBuffer<float>&, MidiBuffer&) override;

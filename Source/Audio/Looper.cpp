@@ -1,5 +1,18 @@
 #include "Audio/Looper.h"
+#include "Audio/Metronome.h"
+#include "Audio/Tempo.h"
 #include "Settings/AppSettings.h"
+
+Looper::Looper()
+{
+    stack.reserve (numLayers + 1);
+    jobs.reserve (numLayers * 2);
+}
+
+void Looper::setLockedToTempo (bool on)
+{
+    lockToTempo = on;   // saved by the UI (message thread)
+}
 
 //==============================================================================
 // Folder
@@ -24,6 +37,20 @@ File Looper::newLoopFile()
     return folder.getNonexistentChildFile ("Loop " + Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S"), ".wav", false);
 }
 
+Array<File> Looper::savedLoops (int maxCount)
+{
+    Array<File> files;
+    for (const auto& entry : RangedDirectoryIterator (getFolder(), false, "*.wav;*.aif;*.aiff;*.flac", File::findFiles))
+        files.add (entry.getFile());
+
+    std::sort (files.begin(), files.end(), [] (const File& a, const File& b)
+    {
+        return a.getLastModificationTime() > b.getLastModificationTime();
+    });
+    files.removeRange (maxCount, files.size());
+    return files;
+}
+
 //==============================================================================
 double Looper::getLengthSeconds() const noexcept      { return sr > 0.0 ? loopLength.load() / sr : 0.0; }
 double Looper::getPositionSeconds() const noexcept    { return sr > 0.0 ? playPos.load() / sr : 0.0; }
@@ -37,6 +64,23 @@ void Looper::post (int command)
         commands[(size_t) scope.startIndex1] = command;
     else if (scope.blockSize2 > 0)
         commands[(size_t) scope.startIndex2] = command;
+}
+
+void Looper::resetLayers()
+{
+    use.fill (LayerUse::free);
+    layerOn.fill (false);
+    stack.clear();
+    jobs.clear();
+    top = 0;
+    writeLayer = -1;
+    publishUndo();
+}
+
+void Looper::publishUndo()
+{
+    undoable = top;
+    redoable = (int) stack.size() - top;
 }
 
 void Looper::prepare (double sampleRate, int)
@@ -53,100 +97,164 @@ void Looper::prepare (double sampleRate, int)
 
     // a loop recorded at another rate is gone
     state = (int) State::empty;
-    loopLength = playPos = recPos = 0;
-    writeLayer = lastLayer = mergeLayer = -1;
-    layerOn = { false, false };
-    undoable = redoable = false;
+    loopLength = playPos = recPos = bars = 0;
+    resetLayers();
     blendRemaining = 0;
     playGain = 0.0f;
     stopping = false;
+    closeAt = -1;
 }
 
 //==============================================================================
 // Audio thread
 
-void Looper::closeLoop()
+int Looper::lockedLength (int recorded) const
 {
-    const int len = recPos.load();
-    if (len < (int) (0.1 * sr))   // a stray double tap: nothing worth looping
+    const double bpm = Tempo::get().getBpm();
+    const double barSamples = sr * 60.0 / jmax (20.0, bpm) * Metronome::get().getBeats();
+    if (barSamples <= 0.0)
+        return recorded;
+
+    // whole bars: round up, unless you pressed just after a bar line (then a few ms are cut)
+    int whole = jmax (1, (int) std::floor (recorded / barSamples));
+    if (recorded - whole * barSamples > barSamples * 0.15)
+        ++whole;
+    while (whole > 1 && whole * barSamples > capacity - 2)
+        --whole;
+    return (int) std::round (whole * barSamples);
+}
+
+void Looper::closeLoop (int length)
+{
+    if (length < (int) (0.1 * sr))   // a stray double tap: nothing worth looping
     {
         handle (cmdClear);
         return;
     }
 
-    loopLength = len;
+    loopLength = length;
     playPos = 0;
     state = (int) State::playing;
-    blendLength = jmin ((int) (0.004 * sr), len / 4);   // 4 ms: the end of the loop flows into its start
+    blendLength = jmin ((int) (0.004 * sr), length / 4);   // 4 ms: the end of the loop flows into its start
     blendRemaining = blendLength;
     playGain = 1.0f;
     stopping = false;
-    writeLayer = lastLayer = mergeLayer = -1;
-    layerOn = { false, false };
-    undoable = redoable = false;
+    closeAt = -1;
+    resetLayers();
+
+    if (lockToTempo.load())
+    {
+        const double barSamples = sr * 60.0 / jmax (20.0, Tempo::get().getBpm()) * Metronome::get().getBeats();
+        bars = jmax (1, (int) std::round (length / barSamples));
+    }
+    else
+    {
+        bars = 0;
+    }
 }
 
-void Looper::finishMerge (int maxSamples)
+void Looper::doCleaning (int maxSamples)
 {
-    if (mergeLayer < 0)
-        return;
-
     const int len = loopLength.load();
-    const int count = jmin (maxSamples, len - mergePos);
-    auto& layer = layers[(size_t) mergeLayer];
 
-    for (int c = 0; c < 2; ++c)
+    while (! jobs.empty() && maxSamples > 0)
     {
-        auto* l = layer.getWritePointer (c, mergePos);
-        if (! mergeDiscard)
-            FloatVectorOperations::add (base.getWritePointer (c, mergePos), l, count);
-        FloatVectorOperations::clear (l, count);
-    }
+        auto& job = jobs.front();
+        const int count = jmin (maxSamples, len - job.pos);
+        auto& layer = layers[(size_t) job.layer];
 
-    mergePos += count;
-    if (mergePos >= len)
-    {
-        layerOn[(size_t) mergeLayer] = false;
-        mergeLayer = -1;
+        for (int c = 0; c < 2 && count > 0; ++c)
+        {
+            auto* l = layer.getWritePointer (c, job.pos);
+            if (job.merge)
+                FloatVectorOperations::add (base.getWritePointer (c, job.pos), l, count);
+            FloatVectorOperations::clear (l, count);
+        }
+
+        job.pos += jmax (0, count);
+        maxSamples -= jmax (0, count);
+
+        if (job.pos >= len)
+        {
+            layerOn[(size_t) job.layer] = false;
+            use[(size_t) job.layer] = LayerUse::free;
+            jobs.erase (jobs.begin());
+        }
     }
 }
 
 void Looper::startOverdub()
 {
-    finishMerge (std::numeric_limits<int>::max());   // a layer must be free (rare: only after very quick overdubs)
-
-    if (lastLayer >= 0)
+    // undone overdubs are thrown away (cleared bit by bit)
+    for (int i = top; i < (int) stack.size(); ++i)
     {
-        // the previous overdub is kept (folded into the loop) or, if it was undone, thrown away - bit by bit
-        mergeLayer = lastLayer;
-        mergeDiscard = ! layerOn[(size_t) lastLayer];
-        mergePos = 0;
+        use[(size_t) stack[(size_t) i]] = LayerUse::cleaning;
+        jobs.push_back ({ stack[(size_t) i], false, 0 });
+    }
+    stack.resize ((size_t) top);
+
+    // more overdubs than undo levels: the oldest is folded into the loop (it keeps playing until it is)
+    if ((int) stack.size() >= undoLevels)
+    {
+        use[(size_t) stack.front()] = LayerUse::cleaning;
+        jobs.push_back ({ stack.front(), true, 0 });
+        stack.erase (stack.begin());
     }
 
-    writeLayer = lastLayer >= 0 ? 1 - lastLayer : 0;
-    layerOn[(size_t) writeLayer] = true;
-    lastLayer = writeLayer;
+    int free = -1;
+    for (int k = 0; k < numLayers && free < 0; ++k)
+        if (use[(size_t) k] == LayerUse::free)
+            free = k;
+
+    if (free < 0)   // only after very quick overdubs: finish the cleaning now
+    {
+        doCleaning (std::numeric_limits<int>::max());
+        for (int k = 0; k < numLayers && free < 0; ++k)
+            if (use[(size_t) k] == LayerUse::free)
+                free = k;
+    }
+
+    if (free < 0)
+        return;
+
+    use[(size_t) free] = LayerUse::kept;
+    layerOn[(size_t) free] = true;
+    stack.push_back (free);
+    top = (int) stack.size();
+    writeLayer = free;
     state = (int) State::overdubbing;
-    undoable = redoable = false;
+    undoable = 0;   // not while overdubbing
+    redoable = 0;
+}
+
+void Looper::endOverdub()
+{
+    state = (int) State::playing;
+    writeLayer = -1;
+    publishUndo();
 }
 
 void Looper::handle (int command)
 {
     const auto s = (State) state.load();
 
-    auto endOverdub = [this]
-    {
-        state = (int) State::playing;
-        writeLayer = -1;
-        undoable = true;
-        redoable = false;
-    };
-
     switch (command)
     {
         case cmdMain:
-            if (s == State::empty)               { recPos = 0; state = (int) State::recording; }
-            else if (s == State::recording)      closeLoop();
+            if (s == State::empty)               { recPos = 0; closeAt = -1; state = (int) State::recording; }
+            else if (s == State::recording)
+            {
+                if (lockToTempo.load())
+                {
+                    closeAt = lockedLength (recPos.load());
+                    if (closeAt <= recPos.load())
+                        closeLoop (closeAt);   // just past a bar line: close now (the extra ms are dropped)
+                }
+                else
+                {
+                    closeLoop (recPos.load());
+                }
+            }
             else if (s == State::playing)        startOverdub();
             else if (s == State::overdubbing)    endOverdub();
             else if (s == State::stopped)        { playPos = 0; stopping = false; state = (int) State::playing; }
@@ -155,7 +263,7 @@ void Looper::handle (int command)
         case cmdStop:
             if (s == State::recording)
             {
-                closeLoop();
+                closeLoop (lockToTempo.load() ? jmin (lockedLength (recPos.load()), recPos.load()) : recPos.load());
                 if ((State) state.load() == State::playing) { state = (int) State::stopped; stopping = true; }
             }
             else if (s == State::playing || s == State::overdubbing)
@@ -174,32 +282,31 @@ void Looper::handle (int command)
 
         case cmdClear:
             state = (int) State::empty;
-            loopLength = playPos = recPos = 0;
-            writeLayer = lastLayer = mergeLayer = -1;
-            layerOn = { false, false };
-            undoable = redoable = false;
+            loopLength = playPos = recPos = bars = 0;
+            resetLayers();
             blendRemaining = 0;
             playGain = 0.0f;
             stopping = false;
+            closeAt = -1;
             break;
 
         case cmdUndo:
             if (s == State::overdubbing)
                 endOverdub();
-            if (lastLayer >= 0 && layerOn[(size_t) lastLayer])
+            if (top > 0)
             {
-                layerOn[(size_t) lastLayer] = false;
-                undoable = false;
-                redoable = true;
+                --top;
+                layerOn[(size_t) stack[(size_t) top]] = false;
+                publishUndo();
             }
             break;
 
         case cmdRedo:
-            if (lastLayer >= 0 && ! layerOn[(size_t) lastLayer] && mergeLayer != lastLayer && (State) state.load() != State::overdubbing)
+            if ((State) state.load() != State::overdubbing && top < (int) stack.size())
             {
-                layerOn[(size_t) lastLayer] = true;
-                undoable = true;
-                redoable = false;
+                layerOn[(size_t) stack[(size_t) top]] = true;
+                ++top;
+                publishUndo();
             }
             break;
 
@@ -220,7 +327,7 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible)
         for (int i = 0; i < scope.blockSize2; ++i) handle (commands[(size_t) (scope.startIndex2 + i)]);
     }
 
-    finishMerge (16384);   // fold the previous overdub into the loop, a little per block
+    doCleaning (16384);
 
     const int n = buffer.getNumSamples();
     const int numCh = buffer.getNumChannels();
@@ -232,8 +339,12 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible)
 
     float* bL = base.getWritePointer (0);
     float* bR = base.getWritePointer (1);
-    float* lL[2] = { layers[0].getWritePointer (0), layers[1].getWritePointer (0) };
-    float* lR[2] = { layers[0].getWritePointer (1), layers[1].getWritePointer (1) };
+    std::array<float*, numLayers> lL {}, lR {};
+    for (int k = 0; k < numLayers; ++k)
+    {
+        lL[(size_t) k] = layers[(size_t) k].getWritePointer (0);
+        lR[(size_t) k] = layers[(size_t) k].getWritePointer (1);
+    }
 
     const float level = Decibels::decibelsToGain (levelDb.load(), -60.0f);
     const float gainCoef = 1.0f - std::exp (-1.0f / (float) (0.005 * sr));
@@ -247,17 +358,19 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible)
 
         if (s == State::recording)
         {
-            if (rp < capacity)
+            const int limit = closeAt > 0 ? jmin (closeAt, capacity) : capacity;
+            if (rp < limit)
             {
                 bL[rp] = inL;
                 bR[rp] = inR;
-                lL[0][rp] = lR[0][rp] = lL[1][rp] = lR[1][rp] = 0.0f;   // layers start clean over the loop
+                for (int k = 0; k < numLayers; ++k)
+                    lL[(size_t) k][rp] = lR[(size_t) k][rp] = 0.0f;   // layers start clean over the loop
                 ++rp;
                 continue;
             }
 
             recPos = rp;
-            closeLoop();     // the buffer is full: the loop closes by itself
+            closeLoop (rp);   // the bar ended (locked) or the buffer is full: the loop closes by itself
             pos = 0;
             continue;
         }
@@ -293,17 +406,17 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible)
         }
 
         float pl = bL[pos], pr = bR[pos];
-        for (int k = 0; k < 2; ++k)
+        for (int k = 0; k < numLayers; ++k)
             if (layerOn[(size_t) k])
             {
-                pl += lL[k][pos];
-                pr += lR[k][pos];
+                pl += lL[(size_t) k][pos];
+                pr += lR[(size_t) k][pos];
             }
 
         if (s == State::overdubbing && writeLayer >= 0)
         {
-            lL[writeLayer][pos] += inL;
-            lR[writeLayer][pos] += inR;
+            lL[(size_t) writeLayer][pos] += inL;
+            lR[(size_t) writeLayer][pos] += inR;
         }
 
         if (audible)
@@ -339,8 +452,8 @@ String Looper::save (const File& file)
         for (int c = 0; c < 2; ++c)
         {
             copy.copyFrom (c, 0, base, c, 0, len);
-            for (int k = 0; k < 2; ++k)
-                if (layerOn[(size_t) k] && ! (k == mergeLayer && mergeDiscard))
+            for (int k = 0; k < numLayers; ++k)
+                if (layerOn[(size_t) k])   // a layer being folded in is still on: the loop as you hear it
                     copy.addFrom (c, 0, layers[(size_t) k], c, 0, len);
         }
     }
@@ -406,12 +519,12 @@ String Looper::load (const File& file)
 
     loopLength = len;
     playPos = recPos = 0;
+    bars = 0;
     state = (int) State::stopped;
-    writeLayer = lastLayer = mergeLayer = -1;
-    layerOn = { false, false };
-    undoable = redoable = false;
+    resetLayers();
     blendRemaining = 0;
     playGain = 0.0f;
     stopping = false;
+    closeAt = -1;
     return {};
 }

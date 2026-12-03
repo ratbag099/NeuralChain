@@ -93,7 +93,7 @@ ChainEngine::ChainEngine (AudioPluginFormatManager& fm, AudioDeviceManager& dm)
         inputNodes[(size_t) p] = addStage (StageProcessor::Kind::input, inputs[(size_t) p]);
         pathOutNodes[(size_t) p] = addStage (StageProcessor::Kind::gain, pathOut[(size_t) p]);
 
-        for (size_t side = 0; side < 2; ++side)
+        for (size_t side = 0; side < (size_t) numSides; ++side)
         {
             for (size_t b = 0; b < 2; ++b)
             {
@@ -133,10 +133,15 @@ ChainEngine::~ChainEngine()
     ++generation;
     deviceManager.removeAudioCallback (&player);
     player.setProcessor (nullptr);
+    for (auto& t : tails)
+        for (auto& b : t.blocks)
+            if (b.proc != nullptr)
+                b.proc->dropGroup();
     for (auto* list : { &blocks, &reusePool, &spares, &outgoing })
         for (auto& b : *list)
             if (b.proc != nullptr)
                 b.proc->dropGroup();
+    tails.clear();
 
     blocks.clear();
     reusePool.clear();
@@ -358,7 +363,7 @@ namespace
     }
 }
 
-void ChainEngine::connectChain (const std::vector<Block>& set, int side)
+void ChainEngine::connectChain (const std::vector<Block>& set, int side, bool path2)
 {
     auto connect = [this] (const std::vector<Node::Ptr>& from, Node::Ptr to)
     {
@@ -367,7 +372,6 @@ void ChainEngine::connectChain (const std::vector<Block>& set, int side)
                 graph.addConnection ({ { f->nodeID, ch }, { to->nodeID, ch } }, UpdateKind::async);
     };
 
-    const bool path2 = side == liveSide ? path2Enabled : outgoingPath2;
 
     for (int p = 0; p < numPaths; ++p)
     {
@@ -424,16 +428,19 @@ void ChainEngine::rebuildConnections()
     connect (ioInNode, inputNodes[0]);
     connect (ioInNode, inputNodes[1]);
 
-    connectChain (blocks, liveSide);
+    connectChain (blocks, liveSide, path2Enabled);
     if (! outgoing.empty())
-        connectChain (outgoing, 1 - liveSide);
+        connectChain (outgoing, outSide, outgoingPath2);
+    for (auto& t : tails)
+        connectChain (t.blocks, t.side, t.path2);
 
     for (int p = 0; p < numPaths; ++p)
     {
-        if (! isPathEnabled (p) && ! (p == 1 && ! outgoing.empty() && outgoingPath2))
+        const bool tailOnPath2 = std::any_of (tails.begin(), tails.end(), [] (const Tail& t) { return t.path2; });
+        if (! isPathEnabled (p) && ! (p == 1 && ((! outgoing.empty() && outgoingPath2) || tailOnPath2)))
             continue;
 
-        for (size_t side = 0; side < 2; ++side)
+        for (size_t side = 0; side < (size_t) numSides; ++side)
             connect (fadeNodes[side][(size_t) p], pathOutNodes[(size_t) p]);
 
         connect (pathOutNodes[(size_t) p], masterNode);
@@ -741,16 +748,37 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
 int ChainEngine::spareCap() const
 {
     // gapless changes build the next preset beside the playing one, so the playing preset's instances are kept too
-    return maxSpares + (gapless ? getNumInstances() : 0);
+    return maxSpares + (gapless ? getNumInstances() : 0) + (int) warmPlugins.size();
+}
+
+bool ChainEngine::isLastWarmSpare (const Block& b) const
+{
+    const auto key = pluginKey (b.proc->getSpec());
+    if (std::none_of (warmPlugins.begin(), warmPlugins.end(), [&] (auto& w) { return pluginKey (w) == key; }))
+        return false;
+    return std::count_if (spares.begin(), spares.end(), [&] (const Block& o) { return pluginKey (o.proc->getSpec()) == key; }) <= 1;
 }
 
 void ChainEngine::trimSpares()
 {
-    while ((int) spares.size() > spareCap())
+    // the oldest spares go first, but never the last one of a plugin that is kept warm
+    for (size_t i = 0; i < spares.size() && (int) spares.size() > spareCap();)
     {
-        destroyBlock (spares.front());
-        spares.erase (spares.begin());
+        if (isLastWarmSpare (spares[i]))
+        {
+            ++i;
+            continue;
+        }
+        destroyBlock (spares[i]);
+        spares.erase (spares.begin() + (long) i);
     }
+}
+
+void ChainEngine::setWarmPlugins (std::vector<ModuleSpec> plugins)
+{
+    warmPlugins = std::move (plugins);
+    if (! preparing)
+        prepareNext();
 }
 
 void ChainEngine::parkSpare (Block b)
@@ -1144,6 +1172,8 @@ void ChainEngine::clearChain()
     promoting.clear();
     toPrepare.clear();
     releaseOutgoing();
+    while (! tails.empty())
+        releaseTail (tails.front().id);
 
     for (auto& b : blocks)
     {
@@ -1865,8 +1895,29 @@ void ChainEngine::beginLoad()
 
     if (gapless && ! wasBuilding && ! blocks.empty())
     {
-        // gapless: the playing preset keeps playing (on the other crossfade side) until the new one is complete
-        releaseOutgoing();
+        // gapless: the playing preset keeps playing (on another crossfade side) until the new one is complete.
+        // A previous preset whose tails are still ringing keeps ringing on its own side (spillover survives a quick
+        // second change); only a crossfade that had not finished is cut.
+        if (! outgoing.empty() && spilling)
+        {
+            Tail t;
+            t.blocks = std::move (outgoing);
+            t.side = outSide;
+            t.path2 = outgoingPath2;
+            t.id = nextTailId++;
+            outgoing.clear();
+            spilling = false;
+            tails.push_back (std::move (t));
+            watchTail (tails.back().id, 0, 0);
+        }
+        else
+        {
+            releaseOutgoing();
+        }
+
+        // three sides at most: the oldest ringing tail makes room
+        while ((int) tails.size() > numSides - 2)
+            releaseTail (tails.front().id);
 
         for (auto& b : blocks)
             if (onSlotAboutToBeRemoved)
@@ -1875,14 +1926,22 @@ void ChainEngine::beginLoad()
         outgoing = std::move (blocks);
         blocks.clear();
         outgoingPath2 = path2Enabled;
-        liveSide = 1 - liveSide;
+        outSide = liveSide;
+
+        // the new preset goes on a side nobody uses
+        for (int side = 0; side < numSides; ++side)
+            if (side != outSide && std::none_of (tails.begin(), tails.end(), [side] (const Tail& t) { return t.side == side; }))
+            {
+                liveSide = side;
+                break;
+            }
 
         for (int p = 0; p < numPaths; ++p)
         {
             fades[(size_t) liveSide][(size_t) p]->setMuted (true);
             feeds[(size_t) liveSide][(size_t) p]->setMuted (false);
             for (int b = 0; b < 2; ++b)
-                liveLane (p, b)->setGainDb (laneGainSides[(size_t) (1 - liveSide)][(size_t) p][(size_t) b]->getGainDb());
+                liveLane (p, b)->setGainDb (laneGainSides[(size_t) outSide][(size_t) p][(size_t) b]->getGainDb());
         }
     }
     else
@@ -2480,8 +2539,9 @@ void ChainEngine::promote (int id)
 
 void ChainEngine::startCrossfade()
 {
-    const auto oldSide = (size_t) (1 - liveSide);
+    const auto oldSide = (size_t) outSide;
     const bool spill = spillover && ! outgoing.empty();
+    spilling = spill;
 
     for (int p = 0; p < numPaths; ++p)
     {
@@ -2523,7 +2583,7 @@ void ChainEngine::watchSpillover (int gen, int ticks, int quietTicks)
         if (self == nullptr || self->generation != gen || self->outgoing.empty())
             return;
 
-        const auto oldSide = (size_t) (1 - self->liveSide);
+        const auto oldSide = (size_t) self->outSide;
         float peak = 0.0f;
         for (int p = 0; p < numPaths; ++p)
             for (int c = 0; c < 2; ++c)
@@ -2547,8 +2607,61 @@ void ChainEngine::watchSpillover (int gen, int ticks, int quietTicks)
     });
 }
 
+void ChainEngine::watchTail (int id, int ticks, int quietTicks)
+{
+    // like the outgoing preset's spillover: released once quiet for 400 ms, or after 10 s
+    WeakReference<ChainEngine> weak (this);
+    Timer::callAfterDelay (100, [weak, id, ticks, quietTicks]
+    {
+        auto* self = weak.get();
+        if (self == nullptr)
+            return;
+        auto it = std::find_if (self->tails.begin(), self->tails.end(), [id] (const Tail& t) { return t.id == id; });
+        if (it == self->tails.end())
+            return;
+
+        float peak = 0.0f;
+        for (int p = 0; p < numPaths; ++p)
+            for (int c = 0; c < 2; ++c)
+                peak = jmax (peak, self->fades[(size_t) it->side][(size_t) p]->takePeak (c));
+
+        const int quiet = peak < 0.0005f ? quietTicks + 1 : 0;
+        if (quiet < 4 && ticks < 100)
+        {
+            self->watchTail (id, ticks + 1, quiet);
+            return;
+        }
+
+        for (int p = 0; p < numPaths; ++p)
+            self->fades[(size_t) it->side][(size_t) p]->setMuted (true);
+        Timer::callAfterDelay (150, [weak, id] { if (auto* s = weak.get()) s->releaseTail (id); });
+    });
+}
+
+void ChainEngine::releaseTail (int id)
+{
+    auto it = std::find_if (tails.begin(), tails.end(), [id] (const Tail& t) { return t.id == id; });
+    if (it == tails.end())
+        return;
+
+    auto old = std::move (it->blocks);
+    const int side = it->side;
+    tails.erase (it);
+
+    for (int p = 0; p < numPaths; ++p)
+        fades[(size_t) side][(size_t) p]->setMuted (true);
+    for (auto& b : old)
+        unlink (b.proc);
+    for (auto& b : old)
+        parkSpare (b);
+
+    rebuildConnections();
+    trimSpares();
+}
+
 void ChainEngine::releaseOutgoing()
 {
+    spilling = false;
     if (outgoing.empty())
         return;
 
@@ -2583,7 +2696,7 @@ void ChainEngine::prepareInstancesFor (const std::vector<std::unique_ptr<XmlElem
 void ChainEngine::prepareNext()
 {
     preparing = false;
-    if (toPrepare.empty())
+    if (toPrepare.empty() && warmPlugins.empty())
         return;
 
     WeakReference<ChainEngine> weak (this);
@@ -2616,6 +2729,16 @@ void ChainEngine::prepareNext()
         if (missing)
             break;
     }
+
+    // plugins kept warm: one spare of each, so no preset waits for a plugin's first instance
+    if (! missing)
+        for (auto& w : warmPlugins)
+            if (available[pluginKey (w)] == 0 && ! (File::isAbsolutePath (w.plugin.fileOrIdentifier)
+                                                    && ! File (w.plugin.fileOrIdentifier).exists()))
+            {
+                missing = w;
+                break;
+            }
 
     if (! missing || (int) spares.size() >= spareCap())
     {

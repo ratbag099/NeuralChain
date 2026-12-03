@@ -66,11 +66,11 @@ bool NeuralChainPlugin::isBusesLayoutSupported (const BusesLayout& layouts) cons
     return out == AudioChannelSet::stereo() && (in == AudioChannelSet::stereo() || in == AudioChannelSet::mono());
 }
 
-void NeuralChainPlugin::prepareToPlay (double sampleRate, int blockSize)
+void NeuralChainPlugin::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     auto& graph = app->getEngine().getGraph();
-    graph.setPlayConfigDetails (2, 2, sampleRate, blockSize);
-    graph.prepareToPlay (sampleRate, blockSize);
+    graph.setPlayConfigDetails (2, 2, sampleRate, samplesPerBlock);
+    graph.prepareToPlay (sampleRate, samplesPerBlock);
 }
 
 void NeuralChainPlugin::releaseResources()

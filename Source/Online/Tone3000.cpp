@@ -331,12 +331,22 @@ void Tone3000::search (const Query& q, std::function<void (std::vector<Tone>, in
     auto live = alive;
     run ([this, live, q, done]
     {
-        String path = "/tones/search?page=" + String (q.page) + "&page_size=25&format=" + URL::addEscapeChars (q.format, true);
-        if (q.text.trim().isNotEmpty()) path << "&query=" << URL::addEscapeChars (q.text.trim(), true);
-        else                            path << "&sort=trending";
-        if (q.gear.isNotEmpty())        path << "&gears=" << URL::addEscapeChars (q.gear, true);
-        if (q.format == "nam" && q.architecture.isNotEmpty())
-            path << "&architecture=" << q.architecture;
+        String path;
+        if (q.favourites)
+        {
+            // your favourites (filtered to this format below; the list endpoint takes one gear at most)
+            path = "/tones/favorited?page=" + String (q.page) + "&page_size=50";
+            if (q.text.trim().isNotEmpty()) path << "&query=" << URL::addEscapeChars (q.text.trim(), true);
+        }
+        else
+        {
+            path = "/tones/search?page=" + String (q.page) + "&page_size=25&format=" + URL::addEscapeChars (q.format, true);
+            if (q.text.trim().isNotEmpty()) path << "&query=" << URL::addEscapeChars (q.text.trim(), true);
+            else                            path << "&sort=trending";
+            if (q.gear.isNotEmpty())        path << "&gears=" << URL::addEscapeChars (q.gear, true);
+            if (q.format == "nam" && q.architecture.isNotEmpty())
+                path << "&architecture=" << q.architecture;
+        }
 
         const auto r = authed ("GET", path, {});
         std::vector<Tone> tones;
@@ -359,6 +369,15 @@ void Tone3000::search (const Query& q, std::function<void (std::vector<Tone>, in
                     tone.url = str (t["url"]);
                     tone.models = (int) t["models_count"];
                     tone.downloads = (int) t["downloads_count"];
+                    tone.favourite = (bool) t["is_favorite"];
+                    // images: a list of URLs (or of objects with a url)
+                    if (auto* imgs = t["images"].getArray(); imgs != nullptr && ! imgs->isEmpty())
+                    {
+                        const auto& first = imgs->getReference (0);
+                        tone.imageUrl = first.isString() ? first.toString() : str (first["url"]);
+                    }
+                    if (q.favourites && tone.format.isNotEmpty() && tone.format != q.format)
+                        continue;   // favourites of the other format (IR vs NAM)
                     const auto& user = t["user"];
                     tone.creator = str (user["display_name"]);
                     if (tone.creator.isEmpty())
@@ -411,6 +430,24 @@ void Tone3000::listModels (const String& toneId, const String& architecture, std
         }
 
         MessageManager::callAsync ([live, done, models, error] { if (*live && done) done (models, error); });
+    });
+}
+
+void Tone3000::fetchImage (const String& url, std::function<void (Image)> done)
+{
+    auto live = alive;
+    run ([url, live, done]
+    {
+        Image img;
+        if (url.startsWith ("http"))
+        {
+            MemoryBlock data;
+            if (URL (url).readEntireBinaryStream (data) && data.getSize() > 0)
+                img = ImageFileFormat::loadFrom (data.getData(), data.getSize());
+            if (img.isValid())
+                img = img.rescaled (128, (int) (128.0 * img.getHeight() / jmax (1, img.getWidth())), Graphics::mediumResamplingQuality);
+        }
+        MessageManager::callAsync ([live, done, img] { if (*live && done) done (img); });
     });
 }
 

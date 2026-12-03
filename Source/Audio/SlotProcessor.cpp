@@ -718,7 +718,7 @@ bool SlotProcessor::isBusesLayoutSupported (const BusesLayout& l) const
         && l.getMainOutputChannelSet() == AudioChannelSet::stereo();
 }
 
-void SlotProcessor::prepareToPlay (double sampleRate, int blockSize)
+void SlotProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     lastIn = lastOut = 1.0f;
 
@@ -730,8 +730,8 @@ void SlotProcessor::prepareToPlay (double sampleRate, int blockSize)
         if (! inner->setBusesLayout (layout))
             Logger::writeToLog (spec.plugin.name + ": plugin does not accept a stereo layout, using its native layout");
 
-        inner->setRateAndBufferSizeDetails (sampleRate, blockSize);
-        inner->prepareToPlay (sampleRate, blockSize);
+        inner->setRateAndBufferSizeDetails (sampleRate, samplesPerBlock);
+        inner->prepareToPlay (sampleRate, samplesPerBlock);
 
         innerChannels = jmax (1, inner->getTotalNumInputChannels(), inner->getTotalNumOutputChannels());
         setLatencySamples (inner->getLatencySamples());
@@ -742,8 +742,8 @@ void SlotProcessor::prepareToPlay (double sampleRate, int blockSize)
         setLatencySamples (0);
     }
 
-    scratch.setSize (jmax (2, innerChannels), blockSize, false, true, true);
-    dry.setSize (2, blockSize, false, true, true);
+    scratch.setSize (jmax (2, innerChannels), samplesPerBlock, false, true, true);
+    dry.setSize (2, samplesPerBlock, false, true, true);
     bypassMix = bypassed.load() ? 1.0f : 0.0f;
 }
 

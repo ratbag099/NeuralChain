@@ -65,12 +65,15 @@ public:
 private:
     void timerCallback() override;
     void refresh();
+    void rebuildLibrary();
 
+    BarButton lockButton { "LOCK TO TEMPO", true };
+    OwnedArray<BarButton> library;   // the latest saved loops: tap to load
     BarButton mainButton { "REC" }, stopButton { "STOP" }, undoButton { "UNDO" }, redoButton { "REDO" }, clearButton { "CLEAR" };
     LevelBar level;
     BarButton saveButton { "SAVE LOOP" }, loadButton { "LOAD LOOP" }, loopFolderButton { "LOOP FOLDER" };
     BarButton recordButton { "RECORD OUTPUT", true, Theme::danger }, recFolderButton { "RECORDINGS" };
     std::unique_ptr<FileChooser> chooser;
-    Rectangle<int> statusArea, levelLabel, recordArea;
+    Rectangle<int> statusArea, levelLabel, recordArea, libraryLabel;
     String statusText, recordText;
 };

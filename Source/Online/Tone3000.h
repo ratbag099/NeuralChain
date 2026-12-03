@@ -20,8 +20,9 @@ public:
 
     struct Tone
     {
-        String id, title, gear, format, creator, license, url;
+        String id, title, gear, format, creator, license, url, imageUrl;
         int models = 0, downloads = 0;
+        bool favourite = false;
     };
 
     struct Model
@@ -38,6 +39,7 @@ public:
         String gear;             // "" (all), "amp", "amp-cab", "pedal", "outboard", "cab" ...
         String architecture = "2";
         int page = 1;
+        bool favourites = false; // your favourites on TONE3000 instead of a search
     };
 
     // Sign-in
@@ -52,6 +54,8 @@ public:
     // Catalogue
     void search (const Query&, std::function<void (std::vector<Tone>, int totalPages, const String& error)>);
     void listModels (const String& toneId, const String& architecture, std::function<void (std::vector<Model>, const String& error)>);
+    /** A tone's picture (small, cached in memory). The callback gets an invalid image when there is none. */
+    void fetchImage (const String& url, std::function<void (Image)>);
     /** Downloads into 'file' (overwritten). */
     void download (const Model&, const File& file, std::function<void (bool ok, const String& error)>);
 

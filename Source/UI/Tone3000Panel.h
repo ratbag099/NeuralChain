@@ -15,7 +15,8 @@ public:
     ~Tone3000Panel() override;
 
     /** ir = cabinet IRs (format "ir"), otherwise NAM captures. 'folder' = where downloads go (a TONE3000 sub-folder). */
-    void show (bool ir, const File& folder);
+    /** use: 0 any, 1 amp block (amp / full-rig captures), 2 pedal block (pedal / outboard captures). */
+    void show (bool ir, const File& folder, int use = 0);
 
     std::function<void (const File&)> onPick;
     std::function<void (const String&)> onMessage;
@@ -37,6 +38,8 @@ private:
     File fileFor (const Tone3000::Model&) const;
 
     bool ir = false;
+    int use = -1;
+    StringArray gearKeys;
     File folder;
     View view = View::signedOut;
     Tone3000::Query query;
@@ -51,6 +54,8 @@ private:
     TextEditor search;
     SegmentedControl gear { { "ALL", "AMP", "FULL RIG", "PEDAL", "OUTBOARD" } };
     SegmentedControl arch { { "A2", "A1" } };
+    std::map<String, Image> images;      // tone pictures by URL (empty image = none / loading)
+    BarButton favButton { String (CharPointer_UTF8 ("\xe2\x98\x85 FAVOURITES")), true };
     BarButton signInButton { "SIGN IN TO TONE3000" }, cancelButton { "CANCEL" }, signOutButton { "SIGN OUT" },
               backButton { "BACK" }, moreButton { "MORE" }, catalogButton { "FULL CATALOGUE ON TONE3000" }, openPageButton { "OPEN ON TONE3000" };
     Viewport viewport;
