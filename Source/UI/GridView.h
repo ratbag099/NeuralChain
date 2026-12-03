@@ -36,6 +36,10 @@ public:
     void mouseDrag (const MouseEvent&) override;
     void mouseUp (const MouseEvent&) override;
 
+    /** One frame of the rope simulation (normally driven by the display refresh; tests call it directly). */
+    void tickRopes()                               { stepRopes (true); }
+    int numRopes() const noexcept                  { return (int) ropes.size(); }
+
     /** Cell rectangle in this component (also used for the picker subtitle). */
     Rectangle<float> cellArea (int row, int col) const;
 
@@ -63,13 +67,15 @@ private:
     std::vector<std::pair<SlotProcessor*, SlotProcessor*>> wantedLinks() const;
     Rectangle<float> tileRect (SlotProcessor*) const;
     void syncRopes();
-    void stepRopes();
+    void stepRopes (bool evenWhenHidden = false);
     void snapRope (Rope&);
     void paintRopes (Graphics&);
 
     std::vector<Rope> ropes;
+    std::vector<Rope> newHalves;   // snapped halves wait here: adding to 'ropes' while looping over it broke it (0.8 crash)
+    void addNewHalves();
     bool ropesStarted = false, dragSnapped = false;
-    VBlankAttachment vblank { this, [this] { stepRopes(); } };
+    VBlankAttachment vblank { this, [this] { stepRopes (false); } };
 
     ChainEngine& engine;
     int path = 0;

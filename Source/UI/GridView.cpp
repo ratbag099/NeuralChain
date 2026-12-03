@@ -449,8 +449,17 @@ void GridView::snapRope (Rope& r)
         h->limit = 1.0e9f;
     }
     r.dead = true;
-    ropes.push_back (std::move (left));
-    ropes.push_back (std::move (right));
+    // not into 'ropes' right away: the callers are looping over it, and growing it would leave them reading freed
+    // memory (the crash when a rope snapped in 0.8)
+    newHalves.push_back (std::move (left));
+    newHalves.push_back (std::move (right));
+}
+
+void GridView::addNewHalves()
+{
+    for (auto& h : newHalves)
+        ropes.push_back (std::move (h));
+    newHalves.clear();
 }
 
 void GridView::syncRopes()
@@ -466,6 +475,8 @@ void GridView::syncRopes()
             else
                 r.dead = true;   // a block went away
         }
+
+    addNewHalves();
 
     for (auto& [a, b] : want)
         if (std::none_of (ropes.begin(), ropes.end(), [&] (const Rope& r) { return ! r.half && ! r.dead && r.a == a && r.b == b; }))
@@ -494,9 +505,9 @@ void GridView::syncRopes()
     ropesStarted = true;
 }
 
-void GridView::stepRopes()
+void GridView::stepRopes (bool evenWhenHidden)
 {
-    if (! isShowing())
+    if (! evenWhenHidden && ! isShowing())
         return;
 
     syncRopes();
@@ -553,6 +564,8 @@ void GridView::stepRopes()
             snapRope (r);
         }
     }
+
+    addNewHalves();
 
     if (anim || motion > 0.03f)
         repaint();
