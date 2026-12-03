@@ -1,4 +1,4 @@
-# NeuralChain (v0.8)
+# NeuralChain (v0.8.1)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
@@ -6,6 +6,11 @@ blocks (which also run natively on Linux / Steam Deck). Quad Cortex-style grid w
 and presets on six footswitches (made for the Blackstar Live Logic), a tuner, metronome, looper and recorder,
 TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+
+## Fixed in 0.8.1
+
+- **Crash when a rope snapped** (dragging a shared block away from its neighbours): the snapped halves were added to
+  the list of ropes while it was being gone through, which left the app reading freed memory.
 
 ## New in 0.8
 
