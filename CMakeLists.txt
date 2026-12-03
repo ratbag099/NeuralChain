@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(NeuralChain VERSION 0.7.0 LANGUAGES C CXX)
+project(NeuralChain VERSION 0.8.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -90,8 +90,16 @@ if(NEURALCHAIN_WITH_NAM)
     message(STATUS "NeuralChain: built-in NAM block enabled")
 endif()
 
+# TONE3000 browsing needs HTTPS: WinINet on Windows, libcurl on Linux (libcurl4-openssl-dev). Without libcurl the
+# Linux build still works, just without TONE3000 inside the app.
+set(NC_USE_CURL 0)
 if(UNIX AND NOT APPLE)
-    find_package(CURL REQUIRED)
+    find_package(CURL)
+    if(CURL_FOUND)
+        set(NC_USE_CURL 1)
+    else()
+        message(WARNING "NeuralChain: libcurl not found (apt install libcurl4-openssl-dev) - building without TONE3000 browsing")
+    endif()
 endif()
 
 set(NC_ASIO OFF)
@@ -121,7 +129,7 @@ function(neuralchain_setup target sources)
 
     target_compile_definitions(${target} PRIVATE
         JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=$<IF:$<PLATFORM_ID:Windows>,0,1>   # TONE3000: Windows uses WinINet, Linux libcurl
+        JUCE_USE_CURL=${NC_USE_CURL}         # TONE3000: Windows uses WinINet, Linux libcurl
         JUCE_PLUGINHOST_VST3=1
         JUCE_PLUGINHOST_VST=0
         JUCE_PLUGINHOST_AU=0
@@ -138,7 +146,7 @@ function(neuralchain_setup target sources)
         target_link_options(${target} PRIVATE /DEBUG /OPT:REF /OPT:ICF)
     endif()
 
-    if(UNIX AND NOT APPLE)
+    if(NC_USE_CURL)
         target_link_libraries(${target} PRIVATE CURL::libcurl)
     endif()
 

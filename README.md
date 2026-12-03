@@ -1,4 +1,4 @@
-# NeuralChain (v0.7)
+# NeuralChain (v0.8)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
@@ -6,6 +6,27 @@ blocks (which also run natively on Linux / Steam Deck). Quad Cortex-style grid w
 and presets on six footswitches (made for the Blackstar Live Logic), a tuner, metronome, looper and recorder,
 TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+
+## New in 0.8
+
+- **Faster preset loading**: a new preset's Amp, Cab and EQ now share one instance from the start (before, each loaded
+  its own first: about 8 s wasted on your PC). **Keep one of each plugin loaded** (menu, on by default): after
+  start-up one spare instance of every Neural DSP plugin is loaded in the background, so a preset never waits the
+  3 - 7 s a plugin needs for its first instance (costs memory, roughly 100 - 200 MB per plugin).
+- **Captures that fit the block**: the NAM browser shows a NAM Amp block only amp and full-rig captures, a NAM Pedal
+  block only pedal captures (from the gear type inside each .nam file; files that do not say are listed last), and
+  TONE3000 filters by the same gear. IR Cab blocks only take IRs.
+- **Header**: GATE and TRANSPOSE side by side.
+- **Shared instances as a rope**: blocks that run in one instance are tied by a thin rope (30 % opacity, same sag
+  whatever its length). Drag a block out and its ropes stretch, past their limit they snap and the neighbours tie
+  up; drop it next to blocks of the same plugin and it ties on again.
+- **Spillover survives a quick second preset change**: a ringing tail keeps ringing on its own while the next preset
+  plays (three presets can sound at once; a fourth change cuts the oldest tail).
+- **Looper**: LOCK TO TEMPO (whole bars of the metronome's tempo and beats per bar: pressing just after a bar line
+  closes the loop there, otherwise it records on to the end of the bar), three undo levels (UNDO 3 / 2 / 1, redo),
+  and the latest saved loops as buttons in the looper panel.
+- **TONE3000**: tone pictures in the list and a FAVOURITES button (your favourites on TONE3000; mark them on the
+  website).
 
 ## New in 0.7
 
@@ -278,15 +299,17 @@ powershell -ExecutionPolicy Bypass -File tools\sync-build.ps1 -Zip "$HOME\Downlo
 - In-process hosting (the default): a plugin that crashes during playback takes the app down (a crash report is
   written). The experimental separate-process mode avoids that but is new and untested with Neural DSP plugins.
 - Metronome on its own outputs: only if the interface has them; otherwise the click plays on the main output.
-- Looper: one loop, up to 90 s, one undo level; the loop is lost when the sample rate changes.
-- TONE3000: needs a free TONE3000 account; searches are rate-limited by TONE3000. Tone pictures are not shown yet.
+- Looper: one loop, up to 90 s, three undo levels; the loop is lost when the sample rate changes.
+- TONE3000: needs a free TONE3000 account; searches are rate-limited by TONE3000. Favourites are marked on the
+  website (the API has no way to add them).
+- Keeping one of each plugin loaded loads them on the main thread: for a few seconds after start-up the screen can
+  stop responding while each plugin starts.
 - VST3 plugin: no plugin scanning inside the DAW (uses the app's list); the metronome, looper, recorder and tuner are
   shared by all NeuralChain instances in one DAW (one instance per project works best); MIDI clock is replaced by
   the DAW tempo.
-- A preset change during spillover cuts the previous tails.
+- Spillover: with three presets already sounding, a further change cuts the oldest tail.
 
 ## Roadmap
 
 1. Tune the parameter matching from the profiles
-2. Looper locked to the tempo (whole bars), more undo levels
-3. TONE3000 tone pictures and favourites
+2. Load plugins in parallel (separate-process mode)
