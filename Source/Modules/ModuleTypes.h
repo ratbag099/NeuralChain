@@ -40,6 +40,10 @@ struct ModuleSpec
     String sectionTag;     // e.g. "preFXParameters", "ampParameters"
     String effectTag;      // pedal node, e.g. "overdrive" (empty for amp / cab / eq)
     String effectType;     // canonical type, e.g. "drive" (empty for amp / cab / eq)
+    String label;          // built-in blocks: the capture / IR name shown instead of the module title
+
+    /** Built-in blocks (NAM capture, IR cab) run in NeuralChain itself, not in a plugin. */
+    bool isNative() const                    { return plugin.pluginFormatName == "NeuralChain"; }
 
     bool isValid() const                     { return plugin.fileOrIdentifier.isNotEmpty() && sectionTag.isNotEmpty(); }
     String title() const;                    // "Overdrive", "Amp", "Cab", "EQ"

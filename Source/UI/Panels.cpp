@@ -86,7 +86,7 @@ struct ModuleParamsPanel::Row final : public Component
         slider->onValueChange = [this]
         {
             const float v = (float) slider->getValue();
-            if (gainRow == 1) slot->setInputGainDb (v); else slot->setOutputGainDb (v);
+            engine->setBlockGainDb (slot, gainRow == 1, v);
             valueText = String (v, 1) + " dB";
             repaint();
         };
@@ -639,6 +639,24 @@ AudioPanel::AudioPanel (AudioDeviceManager& dm, ChainEngine& e)
                            AppSettings::get().setValue ("spareInstances", roundToInt (v));
                        },
                        [] (double v) { const int n = roundToInt (v); return n == 0 ? String ("none") : String (n) + " kept loaded"; });
+
+    for (auto* b : { &shareButton, &gaplessButton })
+    {
+        b->setFontSize (14.0f);
+        addAndMakeVisible (*b);
+    }
+    shareButton.setToggleState (engine.isSharingInstances(), dontSendNotification);
+    shareButton.onClick = [this]
+    {
+        engine.setShareInstances (shareButton.getToggleState());
+        AppSettings::get().setValue ("shareInstances", shareButton.getToggleState());
+    };
+    gaplessButton.setToggleState (engine.isGapless(), dontSendNotification);
+    gaplessButton.onClick = [this]
+    {
+        engine.setGapless (gaplessButton.getToggleState());
+        AppSettings::get().setValue ("gapless", gaplessButton.getToggleState());
+    };
     startTimerHz (5);
 }
 
@@ -667,6 +685,11 @@ void AudioPanel::resized()
     row = r.removeFromTop (64);
     refPitch->setBounds (row.removeFromLeft (220));
     sparesKnob->setBounds (row.removeFromLeft (260));
+    r.removeFromTop (14);
+    row = r.removeFromTop (48);
+    shareButton.setBounds (row.removeFromLeft (230));
+    row.removeFromLeft (12);
+    gaplessButton.setBounds (row.removeFromLeft (300));
 }
 
 void AudioPanel::paint (Graphics& g)
@@ -676,10 +699,5 @@ void AudioPanel::paint (Graphics& g)
     g.setFont (Theme::font (16.0f, true).withExtraKerningFactor (0.05f));
     g.drawText ("GUITAR INPUT (INPUT 1 PATH)", r.removeFromTop (30), Justification::centredLeft);
 
-    g.setFont (Theme::font (14.0f));
-    g.setFont (Theme::font (15.0f));
-    g.drawFittedText ("Pan the two inputs apart for a stereo rig (also: tap OUT on the grid). Spare instances stay loaded "
-                      "after a preset change - asleep, no CPU, only memory - so the next preset loads faster. "
-                      "If you hear dropouts, raise the buffer size.",
-                      r.withTrimmedTop (300), Justification::topLeft, 5, 1.0f);
+
 }

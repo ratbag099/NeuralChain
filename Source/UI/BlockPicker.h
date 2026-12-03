@@ -17,6 +17,8 @@ public:
     void show (CellPos cell, SlotProcessor* current);
 
     std::function<void()> onClose;
+    /** A built-in block (NAM / IR) was placed: it needs a file. */
+    std::function<void (SlotProcessor*)> onNativePlaced;
 
     void resized() override;
     void paint (Graphics&) override;

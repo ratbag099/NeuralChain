@@ -17,10 +17,17 @@ public:
                    const String& errorText,
                    MemoryBlock savedState);
 
+    /** A block that shares the plugin instance of a neighbouring block (see "Shared instances" below). */
+    static std::unique_ptr<SlotProcessor> makeGuest (const ModuleSpec&, MemoryBlock state);
+
     const ModuleSpec& getSpec() const noexcept              { return spec; }
-    AudioPluginInstance* getInner() const noexcept          { return inner.get(); }
+    /** The plugin this block runs in: its own, or the host's for a guest. */
+    AudioPluginInstance* getInner() const noexcept          { return guest ? (host != nullptr ? host->inner.get() : nullptr) : inner.get(); }
+    bool hasOwnInstance() const noexcept                    { return inner != nullptr; }
     const PluginDescription& getDescription() const noexcept { return spec.plugin; }
-    bool isPlaceholder() const noexcept                     { return inner == nullptr; }
+    bool isPlaceholder() const noexcept                     { return inner == nullptr && ! guest; }
+    /** Built-in blocks (NAM capture, IR cab) can rename themselves after the file they play. */
+    void setLabel (const String& l)                         { spec.label = l; }
     const String& getErrorText() const noexcept             { return error; }
 
     //==============================================================================
@@ -73,6 +80,26 @@ public:
     int getSelectedCab() const;
     void selectCab (int index);
 
+    //==============================================================================
+    // Shared instances: neighbouring blocks of the same plugin can run in ONE instance - the plugin's own chain does
+    // what several isolated instances did. The host owns the plugin and processes the audio of the whole group; its
+    // guests own no plugin, pass their audio through and forward every control to the host's instance.
+    // Set up and torn down by ChainEngine (message thread).
+    bool isGuest() const noexcept                           { return guest; }
+    SlotProcessor* getHost() const noexcept                 { return host; }
+    const std::vector<SlotProcessor*>& getGuests() const    { return guests; }
+    bool isShared() const noexcept                          { return guest ? host != nullptr : ! guests.empty(); }
+    /** Host: takes a guest in - copies the guest's module values into this instance and isolates the group. */
+    void attachGuest (SlotProcessor&);
+    /** Host: lets a guest go (its module is switched off here; the guest keeps a copy of the state). */
+    void detachGuest (SlotProcessor&, bool reisolateNow = true);
+    /** Guest from an imported Neural DSP preset: its values come from the preset when it joins its host. */
+    void setPendingPreset (const ValueTree& presetAppModel)  { pendingPreset = presetAppModel; }
+    /** Drops every group link without touching the plugin (teardown). */
+    void dropGroup();
+    /** The plugin state this block would save: its own instance's, the host's, or the last one it saw. */
+    MemoryBlock getStateSnapshot() const;
+
     int getAppliedTranspose() const noexcept                { return appliedTranspose; }
     void setTranspose (int semitones);
 
@@ -118,6 +145,12 @@ private:
     /** Reads the plugin state, lets 'edit' change the model, writes it back. */
     bool editModel (const std::function<void (XmlElement&)>& edit);
     AudioProcessorParameter* bound (const String& attr) const;
+    /** The block that owns the plugin of this block's group (this, the host, or nullptr for a guest without host). */
+    SlotProcessor* root() noexcept                          { return guest ? host : this; }
+    void forEachInGroup (const std::function<void (SlotProcessor&)>&);
+    void shareModel();                                      // model + state copy -> every member of the group
+    void updateGroupSleep();
+    std::vector<ModuleControls::Control> nativeControls() const;
     XmlElement* nodeFor (const ModuleControls::Control&) const;
 
     ModuleSpec spec;
@@ -130,6 +163,12 @@ private:
     int appliedTranspose = 0;
 
     double tailSecondsForSleep() const;
+
+    bool guest = false;
+    ValueTree pendingPreset;
+    SlotProcessor* host = nullptr;
+    std::vector<SlotProcessor*> guests;
+    std::atomic<double> groupTailSeconds { -1.0 };   // host of a group: longest tail of its members
 
     std::atomic<bool> bypassed { false }, offInside { false };
     std::atomic<int64> sleepCounter { 0 };

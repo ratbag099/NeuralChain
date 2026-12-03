@@ -132,6 +132,16 @@ void GridView::paintTile (Graphics& g, SlotProcessor* s, Rectangle<float> r, flo
         g.setColour (Theme::accent.withAlpha (0.18f * alpha));
         g.fillRoundedRectangle (b, 6.0f);
         drawFittedLine (g, "SC", b, Justification::centred, Theme::font (12.0f, true), Theme::accentInk.withMultipliedAlpha (alpha));
+        badgeY += 24.0f;
+    }
+
+    // shared instance: this block runs inside a neighbour's plugin instance (or hosts neighbours)
+    if (s->isShared())
+    {
+        auto b = Rectangle<float> (badgeX, badgeY, 28.0f, 20.0f);
+        g.setColour (Theme::shared.withAlpha (0.20f * alpha));
+        g.fillRoundedRectangle (b, 6.0f);
+        drawFittedLine (g, "1X", b, Justification::centred, Theme::font (12.0f, true), Theme::shared.withMultipliedAlpha (alpha));
     }
 
     inner.removeFromTop (6.0f);
@@ -233,6 +243,34 @@ void GridView::paint (Graphics& g)
                 g.drawRoundedRectangle (area.reduced (1.5f), 17.0f, 3.0f);
             }
         }
+
+    // --- shared instances: a bar joins the blocks that run in one plugin instance
+    for (int r = 0; r < ChainEngine::numRows; ++r)
+    {
+        SlotProcessor* prev = nullptr;
+        int prevCol = -1;
+
+        for (int c = 0; c < ChainEngine::numCols; ++c)
+        {
+            auto* s = engine.getAt ({ path, r, c });
+            if (s == nullptr || (dragging && s == pressed))
+                continue;
+
+            auto rootOf = [] (SlotProcessor* p) { return p->isGuest() ? p->getHost() : (p->getGuests().empty() ? nullptr : p); };
+
+            if (prev != nullptr && rootOf (s) != nullptr && rootOf (s) == rootOf (prev))
+            {
+                const auto a = cellArea (r, prevCol), b = cellArea (r, c);
+                auto bar = Rectangle<float>::leftTopRightBottom (a.getRight() - 14.0f, a.getBottom() - 12.0f,
+                                                                 b.getX() + 14.0f, a.getBottom() - 6.0f);
+                g.setColour (Theme::shared);
+                g.fillRoundedRectangle (bar, 3.0f);
+            }
+
+            prev = s;
+            prevCol = c;
+        }
+    }
 
     if (dragging && pressed != nullptr)
     {

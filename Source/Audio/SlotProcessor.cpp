@@ -20,6 +20,13 @@ SlotProcessor::SlotProcessor (const ModuleSpec& s,
     refreshModel();
 }
 
+std::unique_ptr<SlotProcessor> SlotProcessor::makeGuest (const ModuleSpec& s, MemoryBlock state)
+{
+    auto p = std::make_unique<SlotProcessor> (s, nullptr, String(), std::move (state));
+    p->guest = true;
+    return p;
+}
+
 namespace
 {
     /** Value range of a state attribute that has no host parameter (so no range of its own).
@@ -56,14 +63,21 @@ namespace
 }
 
 //==============================================================================
-void SlotProcessor::refreshModel()
+MemoryBlock SlotProcessor::getStateSnapshot() const
 {
     MemoryBlock state;
 
-    if (inner != nullptr)
-        inner->getStateInformation (state);
+    if (auto* p = getInner())
+        p->getStateInformation (state);
     else
         state = pendingState;
+
+    return state;
+}
+
+void SlotProcessor::refreshModel()
+{
+    const auto state = getStateSnapshot();
 
     if (auto decoded = NdspModel::decode (state))
     {
@@ -77,11 +91,12 @@ void SlotProcessor::refreshModel()
 
 bool SlotProcessor::editModel (const std::function<void (XmlElement&)>& edit)
 {
-    if (inner == nullptr)
+    auto* plugin = getInner();
+    if (plugin == nullptr)
         return false;
 
     MemoryBlock state;
-    inner->getStateInformation (state);
+    plugin->getStateInformation (state);
 
     auto decoded = NdspModel::decode (state);
     if (! decoded)
@@ -90,20 +105,217 @@ bool SlotProcessor::editModel (const std::function<void (XmlElement&)>& edit)
     edit (*decoded->model);
 
     const auto encoded = NdspModel::encode (*decoded);
-    inner->setStateInformation (encoded.getData(), (int) encoded.getSize());
+    plugin->setStateInformation (encoded.getData(), (int) encoded.getSize());
 
     model = std::move (decoded->model);
+    shareModel();
     return true;
 }
 
 void SlotProcessor::reisolate()
 {
-    editModel ([this] (XmlElement& m) { NdspModel::isolate (m, spec, moduleOn, appliedTranspose); });
+    auto* r = root();
+    if (r == nullptr)
+        return;
+
+    // the whole group: every member's module on/off, everything else off
+    std::vector<NdspModel::Member> members { { r->spec, r->moduleOn } };
+    for (auto* g : r->guests)
+        members.push_back ({ g->spec, g->moduleOn });
+
+    const int t = r->appliedTranspose;
+    r->editModel ([&] (XmlElement& m) { NdspModel::isolateGroup (m, members, t); });
 }
 
 AudioProcessorParameter* SlotProcessor::bound (const String& attr) const
 {
-    return binding != nullptr ? binding->find (attr) : nullptr;
+    const auto* r = guest ? host : this;
+    return r != nullptr && r->binding != nullptr ? r->binding->find (attr) : nullptr;
+}
+
+//==============================================================================
+void SlotProcessor::forEachInGroup (const std::function<void (SlotProcessor&)>& fn)
+{
+    auto* r = root();
+    if (r == nullptr)
+    {
+        fn (*this);
+        return;
+    }
+
+    fn (*r);
+    for (auto* g : r->guests)
+        fn (*g);
+}
+
+void SlotProcessor::shareModel()
+{
+    if (model == nullptr || ! isShared())
+        return;
+
+    forEachInGroup ([this] (SlotProcessor& m)
+    {
+        if (&m != this)
+            m.model = std::make_unique<XmlElement> (*model);
+    });
+}
+
+void SlotProcessor::updateGroupSleep()
+{
+    auto* r = root();
+    if (r == nullptr)
+        return;
+
+    if (r->guests.empty())
+    {
+        // back on its own: only a pedal switched off inside the plugin sleeps (see setEngaged)
+        r->groupTailSeconds = -1.0;
+        const bool off = ModuleTypes::isPedal (r->spec.role) && r->bound (r->spec.effectTag + "Active") != nullptr && ! r->moduleOn;
+        if (off != r->offInside.load())
+        {
+            r->sleepCounter = 0;
+            r->offInside = off;
+        }
+        return;
+    }
+
+    // a group sleeps only when every member is off (its tails decide when)
+    bool allOff = ! r->moduleOn;
+    double tail = r->tailSecondsForSleep();
+    for (auto* g : r->guests)
+    {
+        allOff = allOff && ! g->moduleOn;
+        tail = jmax (tail, g->tailSecondsForSleep());
+    }
+
+    r->groupTailSeconds = tail;
+    if (allOff != r->offInside.load())
+    {
+        r->sleepCounter = 0;
+        r->offInside = allOff;
+    }
+}
+
+void SlotProcessor::attachGuest (SlotProcessor& g)
+{
+    jassert (! guest && inner != nullptr && &g != this && g.guest);
+
+    if (g.host == this || inner == nullptr)
+        return;
+
+    if (g.host != nullptr)
+        g.host->detachGuest (g);
+
+    // a fast host bypass cannot be used inside a group (it would bypass every member): "off" becomes off inside
+    for (auto* s : { this, &g })
+        if (s->bypassed.load())
+        {
+            s->bypassed = false;
+            s->moduleOn = false;
+        }
+
+    g.host = this;
+    guests.push_back (&g);
+    g.offInside = false;
+    g.sleepCounter = 0;
+
+    bool groupHasAmp = spec.role == ModuleRole::amp;
+    for (auto* m : guests)
+        groupHasAmp = groupHasAmp || m->spec.role == ModuleRole::amp;
+
+    std::vector<NdspModel::Member> members { { spec, moduleOn } };
+    for (auto* m : guests)
+        members.push_back ({ m->spec, m->moduleOn });
+
+    // the guest's own values (from its earlier instance or host) move into this instance, then the group is isolated
+    std::unique_ptr<XmlElement> source;
+    if (g.pendingPreset.isValid() && model != nullptr)
+    {
+        // imported preset: the guest's module (and the amp's doubler) as the preset has them
+        source = std::make_unique<XmlElement> (*model);
+        NdspModel::applyPreset (*source, g.pendingPreset);
+        g.pendingPreset = {};
+    }
+    else if (g.model != nullptr)
+    {
+        source = std::make_unique<XmlElement> (*g.model);
+    }
+
+    const int t = appliedTranspose;
+    editModel ([&] (XmlElement& m)
+    {
+        if (source != nullptr)
+            NdspModel::copyModule (m, *source, g.spec, ! groupHasAmp);
+        NdspModel::isolateGroup (m, members, t);
+    });
+
+    updateGroupSleep();
+}
+
+void SlotProcessor::detachGuest (SlotProcessor& g, bool reisolateNow)
+{
+    auto it = std::find (guests.begin(), guests.end(), &g);
+    if (it == guests.end())
+        return;
+
+    // the guest keeps the shared state (its module still in it, on or off) so it can get an instance of its own
+    g.pendingState = getStateSnapshot();
+    guests.erase (it);
+    g.host = nullptr;
+
+    if (reisolateNow)
+        reisolate();
+
+    updateGroupSleep();
+}
+
+void SlotProcessor::dropGroup()
+{
+    if (guest)
+    {
+        if (host != nullptr)
+        {
+            pendingState = host->getStateSnapshot();
+            auto& list = host->guests;
+            list.erase (std::remove (list.begin(), list.end(), this), list.end());
+            host = nullptr;
+        }
+        return;
+    }
+
+    if (! guests.empty())
+    {
+        const auto state = getStateSnapshot();
+        for (auto* g : guests)
+        {
+            g->pendingState = state;
+            g->host = nullptr;
+        }
+        guests.clear();
+    }
+
+    groupTailSeconds = -1.0;
+}
+
+std::vector<ModuleControls::Control> SlotProcessor::nativeControls() const
+{
+    std::vector<ModuleControls::Control> out;
+    auto* plugin = getInner();
+    if (plugin == nullptr)
+        return out;
+
+    for (auto* p : plugin->getParameters())
+    {
+        ModuleControls::Control c;
+        c.childTag = "@native";
+        c.attr = p->getName (64);
+        c.label = c.attr;
+        c.isToggle = p->isBoolean();
+        c.priority = (int) out.size();
+        out.push_back (c);
+    }
+
+    return out;
 }
 
 XmlElement* SlotProcessor::nodeFor (const ModuleControls::Control& c) const
@@ -129,18 +341,19 @@ void SlotProcessor::setModuleOn (bool on)
 
             if (model != nullptr)
                 NdspModel::setModuleOn (*model, spec, on);
+            shareModel();
             return;
         }
     }
 
     if (! editModel ([this, on] (XmlElement& m) { NdspModel::setModuleOn (m, spec, on); }))
-        setBypassed (! on);   // placeholder / unsupported: at least bypass the instance
+        setBypassed (! on);   // placeholder / unsupported / built-in block: bypass the instance
 }
 
 std::vector<ModuleControls::Control> SlotProcessor::getControls() const
 {
     if (model == nullptr)
-        return {};
+        return spec.isNative() ? nativeControls() : std::vector<ModuleControls::Control>();
 
     return ModuleControls::list (*model, spec);
 }
@@ -165,7 +378,7 @@ SlotProcessor::ControlValue SlotProcessor::getControlValue (const ModuleControls
         {
             v.normalised = raw == "true" ? 1.0f : 0.0f;
             v.text = raw == "true" ? "ON" : "OFF";
-            v.editable = inner != nullptr;
+            v.editable = getInner() != nullptr;
         }
         else
         {
@@ -175,7 +388,7 @@ SlotProcessor::ControlValue SlotProcessor::getControlValue (const ModuleControls
             {
                 v.normalised = (float) jlimit (0.0, 1.0, (d - hint->min) / (hint->max - hint->min));
                 v.text = formatHinted (*hint, d);
-                v.editable = inner != nullptr;
+                v.editable = getInner() != nullptr;
             }
             else
             {
@@ -288,6 +501,16 @@ std::optional<ModuleControls::Control> SlotProcessor::findControl (const String&
 
 void SlotProcessor::setEngaged (bool on)
 {
+    if (isShared())
+    {
+        // one plugin for several blocks: on/off always switches inside it (a host bypass would bypass the group)
+        setBypassed (false);
+        if (on != moduleOn)
+            setModuleOn (on);
+        updateGroupSleep();
+        return;
+    }
+
     if (ModuleTypes::isPedal (spec.role) && bound (spec.effectTag + "Active") != nullptr)
     {
         // switched inside the plugin, so trails ring out; once they have, the instance goes to sleep (no CPU)
@@ -362,6 +585,7 @@ void SlotProcessor::selectVariant (int index)
         p->setValueNotifyingHost ((float) index / (float) (steps - 1));
         if (model != nullptr)
             model->setAttribute ("selectedAmp", index);
+        shareModel();
         return;
     }
 
@@ -393,6 +617,7 @@ void SlotProcessor::selectCab (int index)
         p->endChangeGesture();
         if (model != nullptr)
             model->setAttribute ("selectedCab", index);
+        shareModel();
         Logger::writeToLog (spec.plugin.name + ": cab " + String (index + 1) + " via host parameter");
         return;
     }
@@ -446,7 +671,8 @@ double SlotProcessor::tailSecondsForSleep() const
 
 void SlotProcessor::setTranspose (int semitones)
 {
-    if (semitones == appliedTranspose || inner == nullptr)
+    // transpose is one global setting of the plugin: in a group it belongs to the host
+    if (guest || semitones == appliedTranspose || inner == nullptr)
         return;
 
     if (auto* p = bound ("transpose"))
@@ -541,7 +767,8 @@ void SlotProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
     bool asleep = false;
     if (offInside.load())
     {
-        asleep = sleepCounter.load() >= (int64) (tailSecondsForSleep() * jmax (1.0, getSampleRate()));
+        const double tail = groupTailSeconds.load() >= 0.0 ? groupTailSeconds.load() : tailSecondsForSleep();
+        asleep = sleepCounter.load() >= (int64) (tail * jmax (1.0, getSampleRate()));
         sleepCounter.fetch_add (n);
     }
 
@@ -623,12 +850,6 @@ std::unique_ptr<XmlElement> SlotProcessor::createXml() const
     xml->setAttribute ("inGainDb", (double) getInputGainDb());
     xml->setAttribute ("outGainDb", (double) getOutputGainDb());
 
-    MemoryBlock state;
-    if (inner != nullptr)
-        inner->getStateInformation (state);
-    else
-        state = pendingState;
-
-    xml->setAttribute ("state", state.toBase64Encoding());
+    xml->setAttribute ("state", getStateSnapshot().toBase64Encoding());
     return xml;
 }

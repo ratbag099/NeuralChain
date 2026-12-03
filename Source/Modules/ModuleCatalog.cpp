@@ -1,5 +1,29 @@
 #include "Modules/ModuleCatalog.h"
 #include "Modules/NdspModel.h"
+#include "Native/NativeBlocks.h"
+
+std::vector<ModuleCatalog::Entry> ModuleCatalog::nativeEntries()
+{
+    std::vector<Entry> out;
+
+    auto add = [&out] (NativeBlock::Kind kind, ModuleRole role, const String& section, const String& effectTag,
+                       const String& effectType, const String& label)
+    {
+        Entry e;
+        e.spec.plugin = NativeBlock::describe (kind);
+        e.spec.role = role;
+        e.spec.sectionTag = section;
+        e.spec.effectTag = effectTag;
+        e.spec.effectType = effectType;
+        e.spec.label = label;
+        out.push_back (e);
+    };
+
+    add (NativeBlock::Kind::nam, ModuleRole::amp, "nam", {}, {}, "NAM Amp");
+    add (NativeBlock::Kind::nam, ModuleRole::pre, "nam", "namPedal", "drive", "NAM Pedal");
+    add (NativeBlock::Kind::ir, ModuleRole::cab, "ir", {}, {}, "IR Cab");
+    return out;
+}
 
 void ModuleCatalog::rebuild (const KnownPluginList& known, std::function<File (const String&)> profileFileFor)
 {
@@ -81,6 +105,9 @@ void ModuleCatalog::rebuild (const KnownPluginList& known, std::function<File (c
         }
     }
 
+    for (auto& e : nativeEntries())
+        entries.push_back (e);
+
     std::stable_sort (entries.begin(), entries.end(), [] (const Entry& a, const Entry& b)
     {
         if (a.spec.effectType != b.spec.effectType)
@@ -100,11 +127,12 @@ std::vector<ModuleCatalog::Entry> ModuleCatalog::forRole (ModuleRole role) const
     return out;
 }
 
-std::optional<std::array<ModuleSpec, 3>> ModuleCatalog::defaultCore() const
+std::vector<ModuleSpec> ModuleCatalog::defaultCore() const
 {
     StringArray plugins;
     for (auto& e : entries)
-        plugins.addIfNotAlreadyThere (e.spec.plugin.fileOrIdentifier);
+        if (! e.spec.isNative())
+            plugins.addIfNotAlreadyThere (e.spec.plugin.fileOrIdentifier);
     plugins.sortNatural();
 
     for (auto& p : plugins)
@@ -120,10 +148,15 @@ std::optional<std::array<ModuleSpec, 3>> ModuleCatalog::defaultCore() const
             }
 
         if (amp && cab && eq)
-            return std::array<ModuleSpec, 3> { *amp, *cab, *eq };
+            return { *amp, *cab, *eq };
     }
 
-    return std::nullopt;
+    // no Neural DSP plugins (e.g. Linux): a NAM amp into an IR cab
+    std::vector<ModuleSpec> natives;
+    for (auto& e : nativeEntries())
+        if (e.spec.role == ModuleRole::amp || e.spec.role == ModuleRole::cab)
+            natives.push_back (e.spec);
+    return natives;
 }
 
 std::vector<ModuleSpec> ModuleCatalog::forPlugin (const String& pluginName) const
@@ -139,7 +172,8 @@ StringArray ModuleCatalog::pluginNames() const
 {
     StringArray names;
     for (auto& e : entries)
-        names.addIfNotAlreadyThere (e.spec.plugin.name);
+        if (! e.spec.isNative())
+            names.addIfNotAlreadyThere (e.spec.plugin.name);
     names.sortNatural();
     return names;
 }

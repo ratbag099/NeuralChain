@@ -247,21 +247,34 @@ void BlockPicker::rebuildCards()
         const auto spec = e.spec;
         card->onPick = [this, spec]
         {
+            // a built-in block opens the capture / IR browser once it is in place
+            std::function<void (SlotProcessor*)> then;
+            if (spec.isNative())
+                then = [safe = SafePointer<BlockPicker> (this)] (SlotProcessor* p)
+                {
+                    if (safe != nullptr && p != nullptr && safe->onNativePlaced)
+                        safe->onNativePlaced (p);
+                };
+
             if (spec.role == ModuleRole::amp && rigButton.getToggleState())
             {
-                // amp + cab + EQ of the same plugin, linked: like loading the whole plugin
+                // amp + cab + EQ of the same plugin, linked: like loading the whole plugin (NAM amp: + IR cab)
                 std::optional<ModuleSpec> cab, eq;
                 for (auto& c : all)
-                    if (c.spec.plugin.fileOrIdentifier == spec.plugin.fileOrIdentifier)
+                {
+                    const bool samePlugin = c.spec.plugin.fileOrIdentifier == spec.plugin.fileOrIdentifier;
+                    const bool irForNam = spec.isNative() && c.spec.isNative() && c.spec.role == ModuleRole::cab;
+                    if (samePlugin || irForNam)
                     {
                         if (c.spec.role == ModuleRole::cab && ! cab) cab = c.spec;
                         if (c.spec.role == ModuleRole::eq && ! eq)   eq = c.spec;
                     }
-                engine.placeRig (spec, cab, eq, cell);
+                }
+                engine.placeRig (spec, cab, eq, cell, then);
             }
             else
             {
-                engine.placeModule (spec, cell);
+                engine.placeModule (spec, cell, then);
             }
             if (onClose) onClose();
         };

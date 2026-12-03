@@ -9,6 +9,7 @@
 #include "UI/HeaderFooter.h"
 #include "UI/Panels.h"
 #include "UI/PluginPresetsPanel.h"
+#include "UI/CapturesPanel.h"
 #include "UI/TunerView.h"
 
 /** Everything the user sees, laid out on a 1200 x 800 design surface (MainComponent scales it uniformly):
@@ -35,10 +36,16 @@ public:
     void showMessage (const String&, int milliseconds = 6000);
     void setStatus (const String&, bool warn);
     void slotAboutToBeRemoved (SlotProcessor*);
+    /** The block's processor changed (shared instance joined / left): keep its editor open on the new one. */
+    void slotReplaced (SlotProcessor* old, SlotProcessor* now);
     void refreshPresets()                           { presetsPanel.refresh(); }
 
     void toggleDrawer (int index);
     void showPluginPresets()                        { if (openDrawer != pluginPresetsDrawer) toggleDrawer (pluginPresetsDrawer); }
+    /** The capture / IR browser for a built-in block (NAM, IR). */
+    void showCaptures (SlotProcessor*);
+    /** Shows INPUT 1 (0) or INPUT 2 (1) in the grid / gear view. */
+    void showPath (int p)                           { if (pathTabs.isVisible()) pathTabs.setSelected (p, sendNotificationSync); }
     bool closeOverlays();                           // returns true if something was open
     void toggleTuner();
     bool isTunerOpen() const                        { return tuner.isVisible(); }
@@ -59,7 +66,7 @@ public:
     void paintOverChildren (Graphics&) override;
 
 private:
-    enum DrawerIndex { presetsDrawer = 0, pluginsDrawer, midiDrawer, audioDrawer, paramsDrawer, pluginPresetsDrawer };
+    enum DrawerIndex { presetsDrawer = 0, pluginsDrawer, midiDrawer, audioDrawer, paramsDrawer, pluginPresetsDrawer, capturesDrawer };
 
     struct Backdrop final : public Component
     {
@@ -100,6 +107,8 @@ private:
     DrawerFrame drawer;
     PresetsPanel presetsPanel;
     PluginPresetsPanel pluginPresetsPanel;
+    CapturesPanel capturesPanel;
+    SlotProcessor* captureTarget = nullptr;
     PluginsPanel pluginsPanel;
     ModuleParamsPanel paramsPanel;
     MidiPanel midiPanel;

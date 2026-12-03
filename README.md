@@ -1,9 +1,37 @@
-# NeuralChain (v0.5)
+# NeuralChain (v0.6)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
-post-effect pedals - so you can mix and match parts from different plugins. Quad Cortex-style grid with a parallel
-lane, scenes, stomps and presets on six footswitches (made for the Blackstar Live Logic), and a tuner. Built with
-JUCE 8 for a 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
+blocks (which also run natively on Linux / Steam Deck). Quad Cortex-style grid with a parallel lane, scenes, stomps
+and presets on six footswitches (made for the Blackstar Live Logic), and a tuner. Built with JUCE 8 for a
+1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+
+## New in 0.6
+
+- **Shared instances** (AUDIO, SHARE INSTANCES, on by default): neighbouring blocks of the same plugin now run in
+  ONE plugin instance - the plugin's own chain does what several isolated instances did. A preset built from
+  Petrucci X's "Liquid Lead" (compressor, amp, cab, EQ, delay, reverb) runs in 1 instance instead of 6: one load,
+  one plugin's CPU. Blocks that share are joined by a bar under their tiles and marked "1X"; the editor says which
+  blocks share. Groups form and split by themselves when blocks are added, moved or removed. Blocks only share when
+  the sound stays the same: they must follow the plugin's own order (pre FX -> amp -> cab / EQ -> post FX) and have
+  no gain set between them - turning up a block's input or output gain inside a group gives it its own instance
+  (back at 0 dB it rejoins). A block added next to a block of the same plugin loads no instance at all.
+- **Gapless preset changes** (AUDIO, GAPLESS PRESET CHANGES, on by default): the old preset keeps playing while the
+  new one is built, then they crossfade (30 ms). Its instances are kept as spares, so going back is quick.
+  NeuralChain also loads instances in the background for the presets that may come next (next / previous / the
+  same bank) when nothing else is loading.
+- **NAM blocks** (Neural Amp Modeler captures, `.nam`): NAM Amp in the Amp category, NAM Pedal in Drive. Picking
+  one opens the capture browser (your captures folder, default `Documents\NAM`, grouped by sub-folder, with search;
+  CHANGE FOLDER, OPEN FILE, TONE3000 opens tone3000.com to download captures). Knobs: Input, Output, Bass, Mid,
+  Treble, Normalize (to NAM's -18 dB reference). Captures trained at another sample rate than your interface are
+  resampled (about 1 ms latency). NAM Amp with + MATCHING CAB adds an IR Cab.
+- **IR Cab** (`.wav` impulse responses, default folder `Documents\IRs`): Level, Low Cut, High Cut.
+- **NAM-only / Linux**: the built-in blocks need no plugins. The GitHub workflow now also builds a native Linux
+  version (x86-64, Steam Deck: see `tools/linux/README-linux.txt`); without Neural DSP plugins the default chain is
+  NAM Amp -> IR Cab.
+- **Fix**: deleting a preset now also clears it from the footswitches' preset view.
+- **Build**: the GitHub workflow can include ASIO (repository variable `ASIO_SDK_URL`, see Build) and
+  `tools/sync-build.ps1` puts a build zip into your repo clone and pushes it.
 
 ## New in 0.5
 
@@ -99,8 +127,9 @@ Neural DSP's "X" plugins (Petrucci X, Nolly X, Plini X, Darkglass Ultimate ...) 
 sections - pre FX, amp, cab, EQ, post FX - each with its own on/off switch, and an on/off switch per pedal.
 (This was read from the presets and saved states on your PC.)
 
-Every module in the chain is **its own plugin instance in which everything else is switched off**. That is what
-makes Amp (Petrucci X) -> Cab (Plini X) -> EQ (Darkglass Ultimate) possible. Rules:
+Every module in the chain is **a plugin instance in which everything else is switched off**. That is what
+makes Amp (Petrucci X) -> Cab (Plini X) -> EQ (Darkglass Ultimate) possible. Neighbouring modules of the same plugin
+share one instance with all of their sections on (see Shared instances above). Rules:
 
 - one amp, one cab, one EQ (Amp -> Cab -> EQ is always there; a new chain starts with all three from one plugin)
 - per pedal section, **one pedal of each type**; "drive" and "overdrive" count as the same type. Picking a second
@@ -156,14 +185,48 @@ JUCE 8.0.4 is fetched automatically. The exe is `build\NeuralChain_artefacts\Rel
 builds the same and uploads both.
 
 ASIO (optional): `cmake -B build -DNEURALCHAIN_ASIO_SDK_PATH=C:/SDKs/asiosdk` (folder containing `common\asio.h`).
+On GitHub: Settings > Secrets and variables > Actions > Variables > New repository variable `ASIO_SDK_URL` = the
+download link of Steinberg's ASIO SDK zip (e.g. `https://www.steinberg.net/asiosdk`); the Windows job then
+downloads it and builds with ASIO. Without the variable it builds without ASIO, as before.
+
+The NAM core (NeuralAmpModelerCore v0.6.0, MIT) and Eigen 3.4.0 are fetched at configure time like JUCE
+(`-DNEURALCHAIN_WITH_NAM=OFF` leaves the NAM block out).
+
+### Linux (Ubuntu 22.04 or newer, Steam Deck)
+
+```
+sudo apt install build-essential cmake ninja-build libasound2-dev libjack-jackd2-dev libfreetype-dev \
+  libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
+  libxrender-dev libgl1-mesa-dev
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+The GitHub workflow builds this too and uploads `NeuralChain-linux-x64.tar.gz`.
+
+### Uploading a build zip to GitHub
+
+`tools/sync-build.ps1` unpacks a NeuralChain zip over your local clone of the repo (deleting files that are not in
+the zip), commits and pushes - which starts the build:
+
+```
+powershell -ExecutionPolicy Bypass -File tools\sync-build.ps1 -Zip "$HOME\Downloads\NeuralChain-0.6.zip" -Repo "$HOME\source\NeuralChain"
+```
 
 ## Known limitations
 
 - Only Neural DSP plugins with the "X" state model can be split (all of yours that are installed). Others are listed
   under PLUGINS as "cannot be split".
-- One plugin instance per block: a full grid is many instances (more memory than one plugin). When a preset is
-  loaded, instances of the same plugin are reused, so preset changes are much faster than the first load - but a
-  preset change is not gapless like on hardware.
+- Blocks of different plugins (or of one plugin in an order the plugin cannot do) still need one instance each.
+- Shared instances assume the plugin's internal order is pre FX -> amp -> cab / EQ -> post FX, with pedals in the
+  order the plugin's state lists them. If a group ever sounds different from separate blocks, switch SHARE
+  INSTANCES off (AUDIO) and tell me which blocks.
+- In a shared group, switching an amp, cab or EQ block on / off goes through the plugin's state (a short glitch is
+  possible); pedals switch through their own parameter as before.
+- Gapless changes build the new preset next to the playing one: for a moment both use CPU, and the playing preset's
+  instances stay loaded as spares (memory). Background preparation loads plugin instances on the main thread, which
+  can make the screen stop responding for a moment while you are not changing anything.
+- NAM: mono (the left input), like the NAM plugin. A big standard capture uses a good part of one CPU core.
 - Pedal order of presets built from plugin presets follows the usual signal order (comp / wah, drives, modulation,
   delay, reverb); check it against the plugin if it matters.
 - Scene changes switch pedals through the plugins' own host parameters (instant). Knobs that have no host parameter
@@ -177,6 +240,6 @@ ASIO (optional): `cmake -B build -DNEURALCHAIN_ASIO_SDK_PATH=C:/SDKs/asiosdk` (f
 
 ## Roadmap
 
-1. Tune the parameter matching from the profiles; merge adjacent same-plugin blocks into one instance
-2. Gapless preset changes (preload the next preset), spillover of delay / reverb tails between presets
-3. Looper, recording, IR loader, out-of-process plugin hosting
+1. Tune the parameter matching from the profiles
+2. Spillover of delay / reverb tails between presets
+3. Looper, recording, out-of-process plugin hosting, TONE3000 browsing inside the app

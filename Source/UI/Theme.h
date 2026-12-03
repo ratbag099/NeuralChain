@@ -27,6 +27,7 @@ namespace Theme
     inline const Colour warn      { 0xfff2a65a };
     inline const Colour danger    { 0xffff5d5d };
     inline const Colour laneLine  { 0xff3a3f4b };
+    inline const Colour shared    { 0xffa5b4fc };   // blocks that run in one shared plugin instance
 
     // legacy names used by the drawers
     inline const Colour cardTop   { 0xff181a21 };

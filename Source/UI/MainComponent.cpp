@@ -1,4 +1,5 @@
 #include "UI/MainComponent.h"
+#include "Native/NativeBlocks.h"
 #include "Audio/Tempo.h"
 #include "Presets/ChainFile.h"
 #include "Settings/AppSettings.h"
@@ -13,6 +14,7 @@ MainComponent::MainComponent()
 
     // --- plugin formats, cached plugin list, module catalog from earlier profiles
     formatManager.addFormat (new VST3PluginFormat());
+    formatManager.addFormat (new NativeFormat());   // built-in NAM and IR blocks
     scanner.loadCache();
     rebuildCatalog();
 
@@ -33,11 +35,14 @@ MainComponent::MainComponent()
     foot = std::make_unique<FootController> (deviceManager, engine);
     foot->onLoadPreset = [this] (int i) { loadPreset (i); };
     foot->getCurrentPreset = [this] { return currentPreset; };
-    foot->getPresetName = [this] (int i) { return i == currentPreset ? currentName : library.nameOf (i); };
+    // only saved presets show on the pedals: a deleted slot reads "empty" even while its chain is still loaded
+    foot->getPresetName = [this] (int i) { return ! library.exists (i) ? String() : (i == currentPreset ? currentName : library.nameOf (i)); };
     if (foot->hasLiveLogic())
         Logger::writeToLog ("Blackstar Live Logic found");
 
     engine.setMaxSpareInstances ((int) AppSettings::get().getValue ("spareInstances", 3));
+    engine.setShareInstances ((bool) AppSettings::get().getValue ("shareInstances", true));
+    engine.setGapless ((bool) AppSettings::get().getValue ("gapless", true));
 
     // --- view
     view = std::make_unique<AppView> (engine, catalog, scanner, knownList, deviceManager, *foot, library);
@@ -58,11 +63,17 @@ MainComponent::MainComponent()
         windows.erase (s);               // closes the editor before the plugin is destroyed / reused
         view->slotAboutToBeRemoved (s);
     };
+    engine.onSlotReplaced = [this] (SlotProcessor* old, SlotProcessor* now)
+    {
+        windows.erase (old);
+        view->slotReplaced (old, now);
+    };
     engine.onMessage = [this] (const String& m) { view->showMessage (m, 9000); };
     engine.addChangeListener (this);
 
     scanner.onFinished = [this]
     {
+        scanSettled = true;
         rebuildCatalog();
         ensureDefaultChain();
     };
@@ -129,6 +140,7 @@ MainComponent::~MainComponent()
     AppSettings::get().save();
 
     engine.onSlotAboutToBeRemoved = nullptr;
+    engine.onSlotReplaced = nullptr;
     engine.onMessage = nullptr;
     windows.clear();
     view = nullptr;
@@ -212,11 +224,17 @@ void MainComponent::ensureDefaultChain()
     if (restoringSession || engine.isLoading() || engine.getNumSlots() > 0)
         return;
 
-    if (auto core = catalog.defaultCore())
+    auto core = catalog.defaultCore();
+
+    // NAM + IR only once the scan is done and found no Neural DSP plugin (first start on Windows scans for a while)
+    if (! core.empty() && core[0].isNative() && scanner.isScanning() && ! scanSettled)
+        return;
+
+    if (! core.empty())
     {
-        Logger::writeToLog ("Default chain from " + (*core)[0].plugin.name);
-        for (int i = 0; i < 3; ++i)
-            engine.placeModule ((*core)[(size_t) i], { 0, 0, 2 + i });
+        Logger::writeToLog ("Default chain from " + core[0].plugin.name);
+        for (size_t i = 0; i < core.size(); ++i)
+            engine.placeModule (core[i], { 0, 0, 2 + (int) i });
         Timer::callAfterDelay (1500, [safe = SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->engine.clearDirty(); });
     }
 }
@@ -288,6 +306,30 @@ void MainComponent::loadPreset (int index)
     updateHeader();
     view->refreshPresets();
     foot->setBrowseBank (PresetLibrary::bankOf (index));
+    prepareNeighbours (index);
+}
+
+void MainComponent::prepareNeighbours (int index)
+{
+    std::vector<int> order { index + 1, index - 1 };
+    const int bank = PresetLibrary::bankOf (index);
+    for (int i = 0; i < PresetLibrary::perBank; ++i)
+        order.push_back (bank * PresetLibrary::perBank + i);
+
+    std::vector<std::unique_ptr<XmlElement>> chains;
+    std::set<int> seen { index };
+
+    for (auto i : order)
+    {
+        i = (i + PresetLibrary::numPresets) % PresetLibrary::numPresets;
+        if (seen.insert (i).second && library.exists (i))
+            if (auto xml = parseXML (library.fileFor (i)))
+                chains.push_back (std::move (xml));
+        if (chains.size() >= 4)
+            break;
+    }
+
+    engine.prepareInstancesFor (chains);
 }
 
 void MainComponent::stepPreset (int delta)
@@ -355,8 +397,25 @@ void MainComponent::deletePreset (int index)
         if (safe == nullptr)
             return;
         if (safe->library.remove (index))
+        {
             safe->view->showMessage ("Deleted preset " + PresetLibrary::shortLocation (index) + " (moved to the recycle bin)", 4000);
+            Logger::writeToLog ("Preset " + PresetLibrary::shortLocation (index) + " deleted");
+
+            // the loaded chain stays playing, but it no longer has a saved copy
+            if (index == safe->currentPreset)
+            {
+                safe->engine.markDirty();
+                safe->engine.sendChangeMessage();
+            }
+        }
+        else
+        {
+            safe->view->showMessage ("Could not delete " + safe->library.fileFor (index).getFullPathName(), 6000);
+        }
+
         safe->view->refreshPresets();
+        safe->foot->sendChangeMessage();   // pedal row redraws now, not on the next timer tick
+        safe->updateHeader();
     });
 }
 
@@ -549,15 +608,25 @@ void MainComponent::showMenu()
 }
 
 //==============================================================================
-void MainComponent::togglePluginWindow (SlotProcessor* slot)
+void MainComponent::togglePluginWindow (SlotProcessor* block)
 {
-    if (slot == nullptr || slot->getInner() == nullptr)
+    if (block == nullptr || block->getInner() == nullptr)
         return;
+
+    // a shared instance has one window, owned by the block that holds the plugin
+    auto* slot = block->isGuest() && block->getHost() != nullptr ? block->getHost() : block;
+
+    auto refreshGroup = [] (SlotProcessor* s)
+    {
+        s->refreshModel();
+        for (auto* g : s->getGuests())
+            g->refreshModel();
+    };
 
     if (auto it = windows.find (slot); it != windows.end())
     {
         windows.erase (it);
-        slot->refreshModel();
+        refreshGroup (slot);
         return;
     }
 
@@ -569,15 +638,15 @@ void MainComponent::togglePluginWindow (SlotProcessor* slot)
         return;
 
     windows[slot] = std::make_unique<PluginWindow> (editor, slot->getDescription().name + "  -  " + slot->getSpec().title(),
-        [safe = SafePointer<MainComponent> (this), slot]
+        [safe = SafePointer<MainComponent> (this), slot, refreshGroup]
         {
-            MessageManager::callAsync ([safe, slot]
+            MessageManager::callAsync ([safe, slot, refreshGroup]
             {
                 if (safe == nullptr || ! safe->engine.contains (slot))
                     return;   // the block was removed meanwhile
 
                 safe->windows.erase (slot);
-                slot->refreshModel();   // the user may have changed things in the plugin's own window
+                refreshGroup (slot);   // the user may have changed things in the plugin's own window
                 safe->engine.markDirty();
             });
         });

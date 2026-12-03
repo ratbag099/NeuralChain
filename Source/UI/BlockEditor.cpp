@@ -1,4 +1,5 @@
 #include "UI/BlockEditor.h"
+#include "Native/NativeBlocks.h"
 #include "Modules/NdspModel.h"
 
 namespace
@@ -19,7 +20,13 @@ BlockEditor::BlockEditor (ChainEngine& e) : engine (e)
 
     backButton.onClick = [this] { if (onClose) onClose(); };
     swapButton.onClick = [this] { if (slot != nullptr && onSwap) onSwap (slot); };
-    windowButton.onClick = [this] { if (slot != nullptr && onPluginWindow) onPluginWindow (slot); };
+    windowButton.onClick = [this]
+    {
+        if (slot == nullptr)
+            return;
+        if (slot->getSpec().isNative()) { if (onChooseFile) onChooseFile (slot); }
+        else if (onPluginWindow)        onPluginWindow (slot);
+    };
     allButton.onClick = [this] { if (slot != nullptr && onAllParameters) onAllParameters (slot); };
     stompButton.onClick = [this] { if (slot != nullptr && onStompMenu) onStompMenu (slot); };
     powerButton.onClick = [this] { if (slot != nullptr) engine.setEngaged (slot, powerButton.getToggleState()); };
@@ -107,7 +114,7 @@ void BlockEditor::rebuild()
         cfg.min = -24.0; cfg.max = 24.0; cfg.defaultValue = 0.0; cfg.interval = 0.1;
         auto* s = slot;
         cfg.get = [s, input] { return (double) (input ? s->getInputGainDb() : s->getOutputGainDb()); };
-        cfg.set = [s, input] (double v) { if (input) s->setInputGainDb ((float) v); else s->setOutputGainDb ((float) v); };
+        cfg.set = [this, s, input] (double v) { engine.setBlockGainDb (s, input, (float) v); };
         cfg.commit = [this, set = cfg.set] (double v) { set (v); engine.markDirty(); };
         cfg.textFor = [] (double v) { return (v > 0.0 ? "+" : "") + String (v, 1) + " dB"; };
         cfg.labelRight = true;
@@ -143,9 +150,18 @@ void BlockEditor::rebuild()
 
     hasChannels = items.size() > 1;
     channels.setVisible (hasChannels);
-    linkButton.setVisible (ModuleTypes::isCore (spec.role));
+    linkButton.setVisible (ModuleTypes::isCore (spec.role) && ! spec.isNative());
     linkButton.setToggleState (engine.isRigLinked(), dontSendNotification);
-    windowButton.setEnabled (slot->getInner() != nullptr && slot->getInner()->hasEditor());
+    if (slot->getSpec().isNative())
+    {
+        windowButton.setButtonText (slot->getSpec().role == ModuleRole::cab ? "CHOOSE IR" : "CHOOSE CAPTURE");
+        windowButton.setEnabled (true);
+    }
+    else
+    {
+        windowButton.setButtonText ("PLUGIN WINDOW");
+        windowButton.setEnabled (slot->getInner() != nullptr && slot->getInner()->hasEditor());
+    }
 
     resized();
     repaint();
@@ -286,6 +302,8 @@ void BlockEditor::paint (Graphics& g)
                     slot->isPlaceholder() ? Theme::danger : Theme::text);
 
     String sub = spec.plugin.name + dot + ModuleTypes::roleTitle (spec.role);
+    if (auto* n = dynamic_cast<NativeBlock*> (slot->getInner()))
+        sub = spec.plugin.name + dot + n->getStatus();
     if (const int n = engine.countSceneValues (slot); n > 0)
         sub << dot << n << (n == 1 ? " value" : " values") << " per scene";
     if (auto* amp = engine.linkedAmpOf (slot))
@@ -294,7 +312,18 @@ void BlockEditor::paint (Graphics& g)
         if (isPositiveAndBelow (amp->getSelectedVariant(), v.size()))
             sub << dot << "follows the amp: " << channelTitle (v[amp->getSelectedVariant()]);
     }
-    drawFittedLine (g, sub, t, Justification::topLeft, Theme::font (16.0f, true), Theme::dim2);
+    if (slot->isShared())
+    {
+        // the blocks that run in one plugin instance with this one
+        auto* root = slot->isGuest() ? slot->getHost() : slot;
+        StringArray others;
+        for (auto* m : { root })
+            if (m != slot) others.add (m->getSpec().title());
+        for (auto* g2 : root->getGuests())
+            if (g2 != slot) others.add (g2->getSpec().title());
+        sub << dot << "one instance with " << others.joinIntoString (", ");
+    }
+    drawFittedLine (g, sub, t, Justification::topLeft, Theme::font (16.0f, true), slot->isShared() ? Theme::shared : Theme::dim2);
 
     // mini chain
     for (auto& [s, r] : miniItems)
@@ -314,8 +343,12 @@ void BlockEditor::paint (Graphics& g)
 
     g.setColour (Theme::dim);
     g.setFont (Theme::font (15.0f, true));
-    g.drawText (slot->isProcessing() ? "CPU " + String (slot->getCpuLoad() * 100.0f, 1) + " %" : String ("ASLEEP"),
-                cpuArea, Justification::centredRight);
+    String cpu = slot->isProcessing() ? "CPU " + String (slot->getCpuLoad() * 100.0f, 1) + " %" : String ("ASLEEP");
+    if (slot->isGuest())
+        cpu = "SHARED INSTANCE";
+    else if (slot->isShared())
+        cpu << " (" << (int) slot->getGuests().size() + 1 << " blocks)";
+    g.drawText (cpu, cpuArea, Justification::centredRight);
 
     if (knobs.isEmpty())
         drawFittedLine (g, slot->isPlaceholder() ? slot->getErrorText() : String ("No controls found - use PLUGIN WINDOW"),

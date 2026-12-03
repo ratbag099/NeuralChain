@@ -2,6 +2,7 @@
 #include "Audio/Tempo.h"
 #include "Settings/CrashHandler.h"
 #include "Modules/NdspModel.h"
+#include "Native/NativeBlocks.h"
 
 using UpdateKind = AudioProcessorGraph::UpdateKind;
 
@@ -89,10 +90,19 @@ ChainEngine::ChainEngine (AudioPluginFormatManager& fm, AudioDeviceManager& dm)
     {
         inputNodes[(size_t) p] = addStage (StageProcessor::Kind::input, inputs[(size_t) p]);
         pathOutNodes[(size_t) p] = addStage (StageProcessor::Kind::gain, pathOut[(size_t) p]);
-        for (int b = 0; b < 2; ++b)
+
+        for (size_t side = 0; side < 2; ++side)
         {
-            laneGainNodes[(size_t) p][(size_t) b] = addStage (StageProcessor::Kind::gain, laneGain[(size_t) p][(size_t) b]);
-            laneGain[(size_t) p][(size_t) b]->setGainDb (-3.0f);
+            for (size_t b = 0; b < 2; ++b)
+            {
+                laneGainNodes[side][(size_t) p][b] = addStage (StageProcessor::Kind::gain, laneGainSides[side][(size_t) p][b]);
+                laneGainSides[side][(size_t) p][b]->setGainDb (-3.0f);
+            }
+
+            // crossfade stage of each side: the live preset's is open, the other one is shut
+            fadeNodes[side][(size_t) p] = addStage (StageProcessor::Kind::gain, fades[side][(size_t) p]);
+            fades[side][(size_t) p]->setRampSeconds (0.030f);
+            fades[side][(size_t) p]->setMuted (side != 0);
         }
     }
 
@@ -114,9 +124,15 @@ ChainEngine::~ChainEngine()
     ++generation;
     deviceManager.removeAudioCallback (&player);
     player.setProcessor (nullptr);
+    for (auto* list : { &blocks, &reusePool, &spares, &outgoing })
+        for (auto& b : *list)
+            if (b.proc != nullptr)
+                b.proc->dropGroup();
+
     blocks.clear();
     reusePool.clear();
     spares.clear();
+    outgoing.clear();
     pendingItems.reset();
     graph.clear();
 }
@@ -307,11 +323,34 @@ int ChainEngine::suggestColumn (const ModuleSpec& spec, int path, int row) const
 //==============================================================================
 // Graph
 
-void ChainEngine::rebuildConnections()
+namespace
 {
-    for (auto& c : graph.getConnections())
-        graph.removeConnection (c, UpdateKind::async);
+    template <typename BlockList>
+    ChainEngine::Lane laneIn (const BlockList& set, int path)
+    {
+        ChainEngine::Lane lane;
+        for (auto& b : set)
+            if (b.pos.path == path && b.pos.row == 1)
+            {
+                lane.from = lane.active ? jmin (lane.from, b.pos.col) : b.pos.col;
+                lane.to   = lane.active ? jmax (lane.to, b.pos.col) : b.pos.col;
+                lane.active = true;
+            }
+        return lane;
+    }
 
+    template <typename BlockList>
+    auto* blockIn (const BlockList& set, CellPos pos)
+    {
+        for (auto& b : set)
+            if (b.pos == pos)
+                return &b;
+        return static_cast<decltype (&*set.begin())> (nullptr);
+    }
+}
+
+void ChainEngine::connectChain (const std::vector<Block>& set, int side)
+{
     auto connect = [this] (const std::vector<Node::Ptr>& from, Node::Ptr to)
     {
         for (auto& f : from)
@@ -319,15 +358,14 @@ void ChainEngine::rebuildConnections()
                 graph.addConnection ({ { f->nodeID, ch }, { to->nodeID, ch } }, UpdateKind::async);
     };
 
-    connect ({ ioInNode }, inputNodes[0]);
-    connect ({ ioInNode }, inputNodes[1]);
+    const bool path2 = side == liveSide ? path2Enabled : outgoingPath2;
 
     for (int p = 0; p < numPaths; ++p)
     {
-        if (! isPathEnabled (p))
+        if (p == 1 && ! path2)
             continue;
 
-        const auto lane = getLane (p);
+        const auto lane = laneIn (set, p);
         std::vector<Node::Ptr> prev { inputNodes[(size_t) p] };
 
         for (int col = 0; col < numCols; ++col)
@@ -338,31 +376,60 @@ void ChainEngine::rebuildConnections()
                 {
                     auto chain = prev;
                     for (int c = lane.from; c <= lane.to; ++c)
-                        if (auto* b = blockAt ({ p, branch, c }))
+                        if (auto* b = blockIn (set, { p, branch, c }))
                         {
                             connect (chain, b->node);
                             chain = { b->node };
                         }
-                    connect (chain, laneGainNodes[(size_t) p][(size_t) branch]);
+                    connect (chain, laneGainNodes[(size_t) side][(size_t) p][(size_t) branch]);
                 }
 
-                prev = { laneGainNodes[(size_t) p][0], laneGainNodes[(size_t) p][1] };
+                prev = { laneGainNodes[(size_t) side][(size_t) p][0], laneGainNodes[(size_t) side][(size_t) p][1] };
                 col = lane.to;
                 continue;
             }
 
-            if (auto* b = blockAt ({ p, 0, col }))
+            if (auto* b = blockIn (set, { p, 0, col }))
             {
                 connect (prev, b->node);
                 prev = { b->node };
             }
         }
 
-        connect (prev, pathOutNodes[(size_t) p]);
-        connect ({ pathOutNodes[(size_t) p] }, masterNode);
+        connect (prev, fadeNodes[(size_t) side][(size_t) p]);
+    }
+}
+
+void ChainEngine::rebuildConnections()
+{
+    for (auto& c : graph.getConnections())
+        graph.removeConnection (c, UpdateKind::async);
+
+    auto connect = [this] (Node::Ptr from, Node::Ptr to)
+    {
+        for (int ch = 0; ch < 2; ++ch)
+            graph.addConnection ({ { from->nodeID, ch }, { to->nodeID, ch } }, UpdateKind::async);
+    };
+
+    connect (ioInNode, inputNodes[0]);
+    connect (ioInNode, inputNodes[1]);
+
+    connectChain (blocks, liveSide);
+    if (! outgoing.empty())
+        connectChain (outgoing, 1 - liveSide);
+
+    for (int p = 0; p < numPaths; ++p)
+    {
+        if (! isPathEnabled (p) && ! (p == 1 && ! outgoing.empty() && outgoingPath2))
+            continue;
+
+        for (size_t side = 0; side < 2; ++side)
+            connect (fadeNodes[side][(size_t) p], pathOutNodes[(size_t) p]);
+
+        connect (pathOutNodes[(size_t) p], masterNode);
     }
 
-    connect ({ masterNode }, ioOutNode);
+    connect (masterNode, ioOutNode);
 }
 
 void ChainEngine::applyGlobals()
@@ -390,12 +457,19 @@ void ChainEngine::applyGlobals()
             entries.push_back (s);
     }
 
+    // a guest has no instance of its own: its host transposes for it
+    for (auto& e : entries)
+        if (e->isGuest())
+            e = e->getHost();
+
     for (auto& b : blocks)
-        b.proc->setTranspose (std::find (entries.begin(), entries.end(), b.proc) != entries.end() ? transpose : 0);
+        if (! b.proc->isGuest())
+            b.proc->setTranspose (std::find (entries.begin(), entries.end(), b.proc) != entries.end() ? transpose : 0);
 }
 
 void ChainEngine::structureChanged()
 {
+    regroup();
     rebuildConnections();
     applyGlobals();
     sendChangeMessage();
@@ -413,6 +487,8 @@ void ChainEngine::destroyBlock (Block& b)
 {
     if (b.proc == nullptr)
         return;
+
+    unlink (b.proc);
 
     if (onSlotAboutToBeRemoved)
         onSlotAboutToBeRemoved (b.proc);
@@ -458,6 +534,32 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
         return b;
     };
 
+    // 0) a block that shares a neighbour's instance: nothing to load
+    if (item.guest)
+    {
+        const auto it = defaultStates.find (pluginKey (item.spec));
+        const bool fromPicker = item.state.getSize() == 0 && ! item.preset.isValid();
+        auto proc = SlotProcessor::makeGuest (item.spec, fromPicker && it != defaultStates.end() ? it->second : item.state);
+
+        // a block from the picker starts switched on, an imported one as the preset has it, a saved one as saved
+        if (item.state.getSize() == 0)
+            proc->isolateModule (item.presetOn);
+        if (item.preset.isValid())
+            proc->setPendingPreset (item.preset);
+
+        proc->setInputGainDb (item.inDb);
+        proc->setOutputGainDb (item.outDb);
+
+        Block b;
+        b.id = item.id;
+        b.pos = item.pos;
+        b.proc = proc.get();
+        b.node = graph.addNode (std::move (proc), {}, UpdateKind::async);
+        ++loadShared;
+        place (b);
+        return;
+    }
+
     // 1) an instance picked for this item when the preset load started
     if (item.reuse && item.reuse->proc != nullptr)
     {
@@ -467,7 +569,7 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
 
     // 2) a spare instance of the same plugin (kept from an earlier preset)
     for (auto it = spares.begin(); it != spares.end(); ++it)
-        if (! it->proc->isPlaceholder() && pluginKey (it->proc->getSpec()) == pluginKey (item.spec))
+        if (it->proc->hasOwnInstance() && pluginKey (it->proc->getSpec()) == pluginKey (item.spec))
         {
             Block b = *it;
             spares.erase (it);
@@ -544,7 +646,7 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
 
             proc = std::make_unique<SlotProcessor> (item.spec, std::move (instance), String(), MemoryBlock());
 
-            if (proc->getModel() == nullptr)
+            if (proc->getModel() == nullptr && ! item.spec.isNative())
                 self->notify (item.spec.plugin.name + " uses a state format NeuralChain cannot split - the whole plugin runs in this block");
             else if (item.preset.isValid())
                 proc->applyPreset (item.preset, item.presetOn);
@@ -568,12 +670,29 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
     });
 }
 
+int ChainEngine::spareCap() const
+{
+    // gapless changes build the next preset beside the playing one, so the playing preset's instances are kept too
+    return maxSpares + (gapless ? getNumInstances() : 0);
+}
+
+void ChainEngine::trimSpares()
+{
+    while ((int) spares.size() > spareCap())
+    {
+        destroyBlock (spares.front());
+        spares.erase (spares.begin());
+    }
+}
+
 void ChainEngine::parkSpare (Block b)
 {
     if (b.proc == nullptr)
         return;
 
-    if (b.proc->isPlaceholder() || (int) spares.size() >= maxSpares)
+    unlink (b.proc);
+
+    if (! b.proc->hasOwnInstance() || (int) spares.size() >= spareCap())
     {
         destroyBlock (b);
         return;
@@ -636,15 +755,25 @@ void ChainEngine::placeModule (const ModuleSpec& spec, CellPos pos, std::functio
     item.spec = spec;
     item.pos = pos;
     item.id = nextId++;
+    item.guest = joinsGroup (spec, pos);   // next to a block of the same plugin: no instance to load
 
     const int gen = generation;
-    createModule (item, [this, gen, inheritStomp, then] (Block b)
+    createModule (item, [this, gen, inheritStomp, then] (Block placed)
     {
         if (gen != generation)
+        {
+            parkSpare (placed);
             return;
+        }
 
-        const bool isPedal = ModuleTypes::isPedal (b.proc->getSpec().role);
-        placeBlock (b);
+        const bool isPedal = ModuleTypes::isPedal (placed.spec().role);
+        placeBlock (placed);
+
+        // sharing may have turned the new block into a guest (another object): look it up again
+        Block b = placed;
+        b.proc = byId (placed.id);
+        if (b.proc == nullptr)
+            return;
 
         int sw = inheritStomp;
         if (sw < 0 && isPedal)
@@ -667,7 +796,22 @@ void ChainEngine::placeModule (const ModuleSpec& spec, CellPos pos, std::functio
     });
 }
 
-void ChainEngine::placeRig (const ModuleSpec& amp, const std::optional<ModuleSpec>& cab, const std::optional<ModuleSpec>& eq, CellPos pos)
+void ChainEngine::setNativeFile (SlotProcessor* p, const File& f)
+{
+    if (! contains (p))
+        return;
+
+    if (auto* n = dynamic_cast<NativeBlock*> (p->getInner()))
+    {
+        n->loadFile (f);
+        p->setLabel (f.getFileNameWithoutExtension());
+        markDirty();
+        sendChangeMessage();
+    }
+}
+
+void ChainEngine::placeRig (const ModuleSpec& amp, const std::optional<ModuleSpec>& cab, const std::optional<ModuleSpec>& eq, CellPos pos,
+                            std::function<void (SlotProcessor*)> thenAmp)
 {
     // cab and EQ go right of the amp: into the row's existing cab / EQ cell (replacing it) or the next free cell
     auto placeAfter = [this] (const ModuleSpec& spec, CellPos after, std::function<void (SlotProcessor*)> then)
@@ -692,11 +836,14 @@ void ChainEngine::placeRig (const ModuleSpec& amp, const std::optional<ModuleSpe
     };
 
     WeakReference<ChainEngine> weak (this);
-    placeModule (amp, pos, [weak, cab, eq, placeAfter] (SlotProcessor* a)
+    placeModule (amp, pos, [weak, cab, eq, placeAfter, thenAmp] (SlotProcessor* a)
     {
         auto* self = weak.get();
         if (self == nullptr || a == nullptr)
             return;
+
+        if (thenAmp)
+            thenAmp (a);
 
         const auto ampPos = self->positionOf (a);
         if (! ampPos)
@@ -800,6 +947,9 @@ void ChainEngine::clearChain()
     pendingLoads = 0;
     reclaimPending();
     loadingPreset = false;
+    promoting.clear();
+    toPrepare.clear();
+    releaseOutgoing();
 
     for (auto& b : blocks)
     {
@@ -816,6 +966,8 @@ void ChainEngine::clearChain()
     path2Enabled = false;
     resetScenes();
     dirty = false;
+    for (int p = 0; p < numPaths; ++p)
+        fades[(size_t) liveSide][(size_t) p]->setMuted (false);
     structureChanged();
 }
 
@@ -1177,8 +1329,8 @@ std::unique_ptr<XmlElement> ChainEngine::createXml() const
         auto* e = xml->createNewChildElement ("Path");
         e->setAttribute ("index", p);
         e->setAttribute ("gainDb", (double) pathOut[(size_t) p]->getGainDb());
-        e->setAttribute ("laneA", (double) laneGain[(size_t) p][0]->getGainDb());
-        e->setAttribute ("laneB", (double) laneGain[(size_t) p][1]->getGainDb());
+        e->setAttribute ("laneA", (double) liveLane (p, 0)->getGainDb());
+        e->setAttribute ("laneB", (double) liveLane (p, 1)->getGainDb());
         e->setAttribute ("pan", (double) pathOut[(size_t) p]->getPan());
     }
 
@@ -1271,49 +1423,16 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
         if (isPositiveAndBelow (p, numPaths))
         {
             pathOut[(size_t) p]->setGainDb ((float) e->getDoubleAttribute ("gainDb", 0.0));
-            laneGain[(size_t) p][0]->setGainDb ((float) e->getDoubleAttribute ("laneA", -3.0));
-            laneGain[(size_t) p][1]->setGainDb ((float) e->getDoubleAttribute ("laneB", -3.0));
+            liveLane (p, 0)->setGainDb ((float) e->getDoubleAttribute ("laneA", -3.0));
+            liveLane (p, 1)->setGainDb ((float) e->getDoubleAttribute ("laneB", -3.0));
             pathOut[(size_t) p]->setPan ((float) e->getDoubleAttribute ("pan", 0.0));
         }
     }
 
-    auto items = std::make_shared<std::vector<LoadItem>>();
-    int col = 0;
+    auto items = std::make_shared<std::vector<LoadItem>> (itemsFromXml (xml, false));
     nextId = 1;
-
-    for (auto* e : xml.getChildWithTagNameIterator ("Module"))
-    {
-        auto spec = ModuleSpec::fromXml (*e);
-        if (! spec)
-            continue;
-
-        LoadItem item;
-        item.spec = *spec;
-        item.state.fromBase64Encoding (e->getStringAttribute ("state"));
-        item.inDb = (float) e->getDoubleAttribute ("inGainDb", 0.0);
-        item.outDb = (float) e->getDoubleAttribute ("outGainDb", 0.0);
-
-        if (version >= 3)
-        {
-            item.id = e->getIntAttribute ("id", nextId);
-            item.pos = { jlimit (0, numPaths - 1, e->getIntAttribute ("path")), jlimit (0, numRows - 1, e->getIntAttribute ("row")),
-                         jlimit (0, numCols - 1, e->getIntAttribute ("col")) };
-        }
-        else
-        {
-            // 0.3 chains: one row in chain order
-            if (col >= numCols)
-            {
-                notify ("This chain has more than " + String (numCols) + " modules - the last ones were left out");
-                break;
-            }
-            item.id = nextId;
-            item.pos = { 0, 0, col++ };
-        }
-
+    for (auto& item : *items)
         nextId = jmax (nextId, item.id + 1);
-        items->push_back (std::move (item));
-    }
 
     for (auto* e : xml.getChildWithTagNameIterator ("Scene"))
     {
@@ -1353,6 +1472,50 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
 
     startLoad (items);
     return {};
+}
+
+std::vector<ChainEngine::LoadItem> ChainEngine::itemsFromXml (const XmlElement& xml, bool forPreparing)
+{
+    const int version = xml.getIntAttribute ("version", 1);
+    std::vector<LoadItem> items;
+    int col = 0, id = 1;
+
+    for (auto* e : xml.getChildWithTagNameIterator ("Module"))
+    {
+        auto spec = ModuleSpec::fromXml (*e);
+        if (! spec)
+            continue;
+
+        LoadItem item;
+        item.spec = *spec;
+        item.state.fromBase64Encoding (e->getStringAttribute ("state"));
+        item.inDb = (float) e->getDoubleAttribute ("inGainDb", 0.0);
+        item.outDb = (float) e->getDoubleAttribute ("outGainDb", 0.0);
+
+        if (version >= 3)
+        {
+            item.id = e->getIntAttribute ("id", id);
+            item.pos = { jlimit (0, numPaths - 1, e->getIntAttribute ("path")), jlimit (0, numRows - 1, e->getIntAttribute ("row")),
+                         jlimit (0, numCols - 1, e->getIntAttribute ("col")) };
+        }
+        else
+        {
+            // 0.3 chains: one row in chain order
+            if (col >= numCols)
+            {
+                if (! forPreparing)
+                    notify ("This chain has more than " + String (numCols) + " modules - the last ones were left out");
+                break;
+            }
+            item.id = id;
+            item.pos = { 0, 0, col++ };
+        }
+
+        id = jmax (id, item.id + 1);
+        items.push_back (std::move (item));
+    }
+
+    return items;
 }
 
 String ChainEngine::importPluginPreset (const File& file, const std::vector<ModuleSpec>& modules)
@@ -1436,47 +1599,82 @@ String ChainEngine::importPluginPreset (const File& file, const std::vector<Modu
 
 void ChainEngine::beginLoad()
 {
-    // keep the current instances for reuse instead of destroying them
     ++generation;
     pendingLoads = 0;
     reclaimPending();
 
-    for (auto& b : blocks)
+    const bool wasBuilding = loadingPreset && ! outgoing.empty();   // a gapless change that had not finished
+    promoting.clear();
+
+    if (gapless && ! wasBuilding && ! blocks.empty())
     {
-        if (onSlotAboutToBeRemoved)
-            onSlotAboutToBeRemoved (b.proc);
-        reusePool.push_back (b);
+        // gapless: the playing preset keeps playing (on the other crossfade side) until the new one is complete
+        releaseOutgoing();
+
+        for (auto& b : blocks)
+            if (onSlotAboutToBeRemoved)
+                onSlotAboutToBeRemoved (b.proc);
+
+        outgoing = std::move (blocks);
+        blocks.clear();
+        outgoingPath2 = path2Enabled;
+        liveSide = 1 - liveSide;
+
+        for (int p = 0; p < numPaths; ++p)
+        {
+            fades[(size_t) liveSide][(size_t) p]->setMuted (true);
+            for (int b = 0; b < 2; ++b)
+                liveLane (p, b)->setGainDb (laneGainSides[(size_t) (1 - liveSide)][(size_t) p][(size_t) b]->getGainDb());
+        }
     }
-    blocks.clear();
+    else
+    {
+        // keep the current instances for reuse instead of destroying them (a half-built gapless preset was never
+        // heard, so its instances can be reused too)
+        for (auto& b : blocks)
+        {
+            if (onSlotAboutToBeRemoved)
+                onSlotAboutToBeRemoved (b.proc);
+            unlink (b.proc);
+            reusePool.push_back (b);
+        }
+        blocks.clear();
+    }
+
     lastAdded = nullptr;
     resetScenes();
 
     loadingPreset = true;
     loadStartMs = Time::getMillisecondCounterHiRes();
-    loadNew = loadReused = loadDone = loadTotal = 0;
+    loadNew = loadReused = loadShared = loadDone = loadTotal = 0;
 }
 
 void ChainEngine::assignReuse (std::vector<LoadItem>& items)
 {
     // pass 1: the same module of the same plugin (only its state changes)
     for (auto& item : items)
+    {
+        if (item.guest)
+            continue;
+
         for (auto it = reusePool.begin(); it != reusePool.end(); ++it)
-            if (! it->proc->isPlaceholder() && reuseKey (it->proc->getSpec()) == reuseKey (item.spec))
+            if (it->proc->hasOwnInstance() && reuseKey (it->proc->getSpec()) == reuseKey (item.spec))
             {
                 item.reuse = *it;
                 reusePool.erase (it);
                 break;
             }
+    }
 
     // pass 2: any instance of the same plugin, then spares of the same plugin
     for (auto* pool : { &reusePool, &spares })
         for (auto& item : items)
         {
-            if (item.reuse)
+            if (item.reuse || item.guest)
                 continue;
 
             for (auto it = pool->begin(); it != pool->end(); ++it)
-                if (! it->proc->isPlaceholder() && pluginKey (it->proc->getSpec()) == pluginKey (item.spec))
+                if (it->proc->hasOwnInstance() && pluginKey (it->proc->getSpec()) == pluginKey (item.spec))
                 {
                     item.reuse = *it;
                     pool->erase (it);
@@ -1499,6 +1697,7 @@ void ChainEngine::reclaimPending()
 
 void ChainEngine::startLoad (std::shared_ptr<std::vector<LoadItem>> items)
 {
+    markGuests (*items);
     assignReuse (*items);
     pendingItems = items;
     loadTotal = (int) items->size();
@@ -1512,6 +1711,10 @@ void ChainEngine::startLoad (std::shared_ptr<std::vector<LoadItem>> items)
 void ChainEngine::finishLoad()
 {
     pendingItems.reset();
+    loadingPreset = false;
+
+    // shared instances: the guests of this preset join their hosts (with their values) before scenes apply
+    regroup();
 
     for (auto& b : reusePool)
         parkSpare (b);
@@ -1523,10 +1726,18 @@ void ChainEngine::finishLoad()
     structureChanged();
     dirty = dirtyAfterLoad;
     dirtyAfterLoad = false;
-    loadingPreset = false;
+
+    if (! outgoing.empty())
+        startCrossfade();
+    else
+        for (int p = 0; p < numPaths; ++p)
+            fades[(size_t) liveSide][(size_t) p]->setMuted (false);
+
+    trimSpares();
 
     const double secs = (Time::getMillisecondCounterHiRes() - loadStartMs) / 1000.0;
     lastLoadReport = String (secs, 2) + " s - " + String (loadReused) + " reused, " + String (loadNew) + " new"
+                   + (loadShared > 0 ? ", " + String (loadShared) + " shared" : String())
                    + (spares.empty() ? String() : ", " + String ((int) spares.size()) + " spare");
     Logger::writeToLog ("Preset loaded in " + lastLoadReport);
     sendChangeMessage();
@@ -1573,4 +1784,580 @@ void ChainEngine::rememberEngagedStates()
         for (auto& s : scenes)
             if (s.engaged.find (b.id) == s.engaged.end())
                 s.engaged[b.id] = b.proc->isEngaged();
+}
+
+//==============================================================================
+// Shared instances
+
+void ChainEngine::unlink (SlotProcessor* p)
+{
+    if (p == nullptr)
+        return;
+
+    if (p->isGuest())
+    {
+        if (auto* h = p->getHost())
+            h->detachGuest (*p);
+        return;
+    }
+
+    const auto guests = p->getGuests();   // copy: detaching changes the list
+    for (auto* g : guests)
+        p->detachGuest (*g, false);
+}
+
+int ChainEngine::getNumInstances() const
+{
+    int n = 0;
+    for (auto& b : blocks)
+        if (b.proc->hasOwnInstance())
+            ++n;
+    return n;
+}
+
+void ChainEngine::setShareInstances (bool on)
+{
+    if (on == shareInstances)
+        return;
+
+    shareInstances = on;
+    structureChanged();
+}
+
+void ChainEngine::setBlockGainDb (SlotProcessor* p, bool input, float db)
+{
+    if (! contains (p))
+        return;
+
+    if (input) p->setInputGainDb (db);
+    else       p->setOutputGainDb (db);
+
+    markDirty();
+
+    // a gain between two shared blocks needs them apart (and back at 0 dB they can share again) - decided once the
+    // knob has settled, so a drag does not load instances on the way
+    if (shareInstances)
+        scheduleRegroup();
+}
+
+void ChainEngine::scheduleRegroup()
+{
+    if (regroupPending)
+        return;
+
+    regroupPending = true;
+    WeakReference<ChainEngine> weak (this);
+    Timer::callAfterDelay (400, [weak]
+    {
+        if (auto* self = weak.get(); self != nullptr && self->regroupPending)
+            self->structureChanged();
+    });
+}
+
+std::vector<std::vector<size_t>> ChainEngine::shareGroups (const std::vector<ShareEntry>& entries) const
+{
+    std::vector<std::vector<size_t>> groups;
+
+    auto canFollow = [this, &entries] (size_t a, size_t b, int rankA) -> std::optional<int>
+    {
+        const auto& x = entries[a];
+        const auto& y = entries[b];
+
+        if (! shareInstances || ! x.usable || ! y.usable)
+            return std::nullopt;
+        if (x.spec->plugin.fileOrIdentifier != y.spec->plugin.fileOrIdentifier || x.spec->isNative())
+            return std::nullopt;
+        // no gain between them: the plugin's chain has no place for it
+        if (std::abs (x.outDb) > 0.01f || std::abs (y.inDb) > 0.01f)
+            return std::nullopt;
+
+        // the second one must come later in the plugin's own chain
+        auto* model = y.model != nullptr ? y.model : x.model;
+        const int rankB = model != nullptr ? NdspModel::signalRank (*model, *y.spec) : -1;
+        if (rankA < 0 || rankB < 0 || rankB < rankA)
+            return std::nullopt;
+        if (rankB == rankA && ! (y.spec->role == ModuleRole::cab || y.spec->role == ModuleRole::eq))
+            return std::nullopt;
+
+        return rankB;
+    };
+
+    for (int path = 0; path < numPaths; ++path)
+    {
+        // the lane splits a row: the part before it, the two branches, and the part after it are separate runs
+        Lane lane;
+        for (auto& e : entries)
+            if (e.pos.path == path && e.pos.row == 1)
+            {
+                lane.from = lane.active ? jmin (lane.from, e.pos.col) : e.pos.col;
+                lane.to   = lane.active ? jmax (lane.to, e.pos.col) : e.pos.col;
+                lane.active = true;
+            }
+
+        struct Run { int row, from, to; };
+        std::vector<Run> runs;
+        if (lane.active)
+            runs = { { 0, 0, lane.from - 1 }, { 0, lane.from, lane.to }, { 1, lane.from, lane.to }, { 0, lane.to + 1, numCols - 1 } };
+        else
+            runs = { { 0, 0, numCols - 1 } };
+
+        for (auto& run : runs)
+        {
+            std::vector<size_t> order;
+            for (int c = run.from; c <= run.to; ++c)
+                for (size_t i = 0; i < entries.size(); ++i)
+                    if (entries[i].pos == CellPos { path, run.row, c })
+                        order.push_back (i);
+
+            std::vector<size_t> group;
+            int lastRank = -1;
+
+            for (auto i : order)
+            {
+                std::optional<int> rank;
+                if (! group.empty())
+                    rank = canFollow (group.back(), i, lastRank);
+
+                if (rank)
+                {
+                    group.push_back (i);
+                    lastRank = *rank;
+                    continue;
+                }
+
+                if (! group.empty())
+                    groups.push_back (group);
+
+                group = { i };
+                auto* m = entries[i].model;
+                lastRank = m != nullptr && entries[i].usable ? NdspModel::signalRank (*m, *entries[i].spec) : -1;
+            }
+
+            if (! group.empty())
+                groups.push_back (group);
+        }
+    }
+
+    return groups;
+}
+
+bool ChainEngine::joinsGroup (const ModuleSpec& spec, CellPos pos) const
+{
+    if (! shareInstances || spec.isNative())
+        return false;
+
+    auto entries = shareEntries (blocks, pos);   // the block in the cell is replaced by the new one
+    XmlElement* model = nullptr;
+    bool neighbourHasInstance = false;
+
+    for (auto& e : entries)
+        if (e.usable && e.model != nullptr && e.spec->plugin.fileOrIdentifier == spec.plugin.fileOrIdentifier)
+            model = e.model;
+
+    if (model == nullptr || defaultStates.find (pluginKey (spec)) == defaultStates.end())
+        return false;
+
+    ShareEntry n;
+    n.pos = pos;
+    n.spec = &spec;
+    n.model = model;
+    n.usable = true;
+    entries.push_back (n);
+    const size_t self = entries.size() - 1;
+
+    for (auto& g : shareGroups (entries))
+        if (std::find (g.begin(), g.end(), self) != g.end())
+        {
+            for (auto i : g)
+                if (i != self)
+                    for (auto& b : blocks)
+                        if (b.pos == entries[i].pos && b.proc->hasOwnInstance())
+                            neighbourHasInstance = true;
+            return g.size() > 1 && neighbourHasInstance;
+        }
+
+    return false;
+}
+
+std::vector<ChainEngine::ShareEntry> ChainEngine::shareEntries (const std::vector<Block>& set, std::optional<CellPos> skip) const
+{
+    std::vector<ShareEntry> entries;
+
+    for (auto& b : set)
+    {
+        if (skip && b.pos == *skip)
+            continue;
+
+        ShareEntry e;
+        e.pos = b.pos;
+        e.spec = &b.proc->getSpec();
+        e.inDb = b.proc->getInputGainDb();
+        e.outDb = b.proc->getOutputGainDb();
+        e.model = b.proc->getModel();
+        // a guest from an imported preset has no state of its own until it joins: it still counts
+        e.usable = ! b.proc->isPlaceholder() && ! e.spec->isNative() && (e.model != nullptr || b.proc->isGuest());
+        entries.push_back (e);
+    }
+
+    // any state of the same plugin tells the plugin's order
+    for (auto& e : entries)
+        if (e.usable && e.model == nullptr)
+            for (auto& o : entries)
+                if (o.model != nullptr && o.spec->plugin.fileOrIdentifier == e.spec->plugin.fileOrIdentifier)
+                    e.model = o.model;
+
+    for (auto& e : entries)
+        if (e.model == nullptr)
+            e.usable = false;
+
+    return entries;
+}
+
+void ChainEngine::markGuests (std::vector<LoadItem>& items)
+{
+    if (! shareInstances || items.size() < 2)
+        return;
+
+    // the items' own states tell the plugin's internal order (imported presets: the plugin's default state)
+    std::vector<std::unique_ptr<XmlElement>> models;
+    std::vector<ShareEntry> entries;
+
+    for (auto& item : items)
+    {
+        std::unique_ptr<XmlElement> m;
+        if (auto d = NdspModel::decode (item.state))
+            m = std::move (d->model);
+        else if (auto it = defaultStates.find (pluginKey (item.spec)); it != defaultStates.end())
+            if (auto dd = NdspModel::decode (it->second))
+                m = std::move (dd->model);
+
+        ShareEntry e;
+        e.pos = item.pos;
+        e.spec = &item.spec;
+        e.inDb = item.inDb;
+        e.outDb = item.outDb;
+        e.model = m.get();
+        e.usable = m != nullptr && ! item.spec.isNative();
+        entries.push_back (e);
+        models.push_back (std::move (m));
+    }
+
+    for (auto& e : entries)
+        if (e.model == nullptr && ! e.spec->isNative())
+            for (auto& o : entries)
+                if (o.model != nullptr && o.spec->plugin.fileOrIdentifier == e.spec->plugin.fileOrIdentifier)
+                {
+                    e.model = o.model;
+                    e.usable = true;
+                }
+
+    for (auto& g : shareGroups (entries))
+        for (size_t k = 1; k < g.size(); ++k)
+            items[g[k]].guest = true;   // the first block of the run loads the instance
+}
+
+void ChainEngine::replaceProc (Block& b, Block replacement)
+{
+    Block old = b;
+    b.proc = replacement.proc;
+    b.node = replacement.node;
+
+    if (onSlotReplaced)
+        onSlotReplaced (old.proc, b.proc);
+    else if (onSlotAboutToBeRemoved)
+        onSlotAboutToBeRemoved (old.proc);
+    if (lastAdded == old.proc)
+        lastAdded = b.proc;
+
+    unlink (old.proc);
+    old.id = 0;
+
+    if (old.proc->hasOwnInstance())
+        parkSpare (old);
+    else
+        graph.removeNode (old.node->nodeID, UpdateKind::async);
+}
+
+void ChainEngine::regroup()
+{
+    if (loadingPreset)
+        return;   // finishLoad groups the whole preset at once
+
+    regroupPending = false;
+
+    const auto entries = shareEntries (blocks, {});
+
+    // 1) who should share with whom, and which member owns the instance
+    std::map<int, int> wantHost;     // block id -> host block id (a host maps to itself)
+    std::vector<int> needInstance;   // guests that must get an instance of their own
+
+    for (auto& g : shareGroups (entries))
+    {
+        if (g.size() < 2)
+        {
+            if (blocks[g[0]].proc->isGuest())
+                needInstance.push_back (blocks[g[0]].id);
+            continue;
+        }
+
+        const Block* host = nullptr;
+        for (auto i : g)   // keep a host that already serves this group (no state reshuffle)
+            if (! blocks[i].proc->getGuests().empty())
+                for (auto j : g)
+                    if (blocks[j].proc->getHost() == blocks[i].proc)
+                        host = &blocks[i];
+
+        for (auto i : g)
+            if (host == nullptr && blocks[i].proc->hasOwnInstance())
+                host = &blocks[i];
+
+        if (host == nullptr)
+        {
+            needInstance.push_back (blocks[g[0]].id);   // the others join it once it has loaded
+            continue;
+        }
+
+        for (auto i : g)
+            wantHost[blocks[i].id] = host->id;
+    }
+
+    auto procOf = [this] (int id) -> SlotProcessor* { return byId (id); };
+
+    // 2) links that are no longer wanted
+    for (auto& b : blocks)
+        if (b.proc->isGuest() && b.proc->getHost() != nullptr)
+        {
+            auto it = wantHost.find (b.id);
+            if (it == wantHost.end() || procOf (it->second) != b.proc->getHost())
+                b.proc->getHost()->detachGuest (*b.proc);
+        }
+
+    // 3) blocks that should be guests but own an instance: the instance becomes a spare
+    for (auto& b : blocks)
+    {
+        auto it = wantHost.find (b.id);
+        if (it == wantHost.end() || it->second == b.id || ! b.proc->hasOwnInstance())
+            continue;
+
+        const auto guests = b.proc->getGuests();
+        for (auto* g : guests)
+            b.proc->detachGuest (*g, false);
+
+        const bool on = b.proc->isEngaged();
+        auto guest = SlotProcessor::makeGuest (b.proc->getSpec(), b.proc->getStateSnapshot());
+        guest->isolateModule (on);
+        guest->setInputGainDb (b.proc->getInputGainDb());
+        guest->setOutputGainDb (b.proc->getOutputGainDb());
+
+        Block nb;
+        nb.proc = guest.get();
+        nb.node = graph.addNode (std::move (guest), {}, UpdateKind::async);
+        Logger::writeToLog ("Shared instance: " + b.spec().title() + " joins " + procOf (it->second)->getSpec().title()
+                            + " (" + b.spec().sourceName() + ")");
+        replaceProc (b, nb);
+    }
+
+    // 4) new links
+    for (auto& [id, hostId] : wantHost)
+        if (id != hostId)
+            if (auto* g = procOf (id); g != nullptr && g->isGuest() && g->getHost() == nullptr)
+                if (auto* h = procOf (hostId); h != nullptr && h->hasOwnInstance())
+                    h->attachGuest (*g);
+
+    // 5) guests left without an instance get one
+    for (auto id : needInstance)
+        promote (id);
+}
+
+void ChainEngine::promote (int id)
+{
+    auto* p = byId (id);
+    if (p == nullptr || ! p->isGuest() || p->getHost() != nullptr || promoting.count (id) > 0)
+        return;
+
+    const Block* b = nullptr;
+    for (auto& x : blocks)
+        if (x.id == id)
+            b = &x;
+
+    LoadItem item;
+    item.spec = p->getSpec();
+    item.state = p->getStateSnapshot();
+    item.id = id;
+    item.pos = b->pos;
+    item.inDb = p->getInputGainDb();
+    item.outDb = p->getOutputGainDb();
+    const bool on = p->isModuleOn();
+
+    promoting.insert (id);
+    Logger::writeToLog ("Shared instance: " + item.spec.title() + " (" + item.spec.sourceName() + ") gets its own instance");
+
+    const int gen = generation;
+    createModule (item, [this, gen, id, on] (Block nb)
+    {
+        promoting.erase (id);
+
+        Block* cur = nullptr;
+        for (auto& x : blocks)
+            if (x.id == id)
+                cur = &x;
+
+        if (gen != generation || cur == nullptr || ! cur->proc->isGuest() || cur->proc->getHost() != nullptr)
+        {
+            nb.id = 0;
+            parkSpare (nb);
+            return;
+        }
+
+        if (nb.proc->getModel() != nullptr)
+            nb.proc->isolateModule (on);
+
+        replaceProc (*cur, nb);
+        structureChanged();
+    });
+}
+
+//==============================================================================
+// Gapless preset changes
+
+void ChainEngine::startCrossfade()
+{
+    for (int p = 0; p < numPaths; ++p)
+    {
+        fades[(size_t) liveSide][(size_t) p]->setMuted (false);
+        fades[(size_t) (1 - liveSide)][(size_t) p]->setMuted (true);
+    }
+
+    // once the old preset has faded out (30 ms ramp + a few audio blocks), its instances become spares
+    WeakReference<ChainEngine> weak (this);
+    const int gen = generation;
+    Timer::callAfterDelay (150, [weak, gen]
+    {
+        if (auto* self = weak.get(); self != nullptr && self->generation == gen)
+            self->releaseOutgoing();
+    });
+}
+
+void ChainEngine::releaseOutgoing()
+{
+    if (outgoing.empty())
+        return;
+
+    auto old = std::move (outgoing);
+    outgoing.clear();
+
+    // break the groups first: parking a host would otherwise leave its guests pointing at a spare
+    for (auto& b : old)
+        unlink (b.proc);
+    for (auto& b : old)
+        parkSpare (b);
+
+    rebuildConnections();
+    trimSpares();
+}
+
+void ChainEngine::prepareInstancesFor (const std::vector<std::unique_ptr<XmlElement>>& chains)
+{
+    toPrepare.clear();
+    for (auto& xml : chains)
+        if (xml != nullptr)
+        {
+            auto items = itemsFromXml (*xml, true);
+            markGuests (items);
+            toPrepare.push_back (std::move (items));
+        }
+
+    if (! preparing)
+        prepareNext();
+}
+
+void ChainEngine::prepareNext()
+{
+    preparing = false;
+    if (toPrepare.empty())
+        return;
+
+    WeakReference<ChainEngine> weak (this);
+
+    if (isLoading())
+    {
+        preparing = true;
+        Timer::callAfterDelay (700, [weak] { if (auto* self = weak.get()) self->prepareNext(); });
+        return;
+    }
+
+    // what the next preset needs per plugin vs. what it could get without loading
+    std::map<String, int> available;
+    for (auto& b : spares)
+        ++available[pluginKey (b.proc->getSpec())];
+    if (! gapless)   // without gapless, the playing preset's own instances are reused too
+        for (auto& b : blocks)
+            if (b.proc->hasOwnInstance())
+                ++available[pluginKey (b.proc->getSpec())];
+
+    std::optional<ModuleSpec> missing;
+    for (auto& items : toPrepare)
+    {
+        std::map<String, int> need;
+        for (auto& item : items)
+            if (! item.guest && ! (File::isAbsolutePath (item.spec.plugin.fileOrIdentifier)
+                                   && ! File (item.spec.plugin.fileOrIdentifier).exists()))
+                if (++need[pluginKey (item.spec)] > available[pluginKey (item.spec)] && ! missing)
+                    missing = item.spec;
+        if (missing)
+            break;
+    }
+
+    if (! missing || (int) spares.size() >= spareCap())
+    {
+        toPrepare.clear();
+        return;
+    }
+
+    double sr = 48000.0;
+    int bs = 512;
+    if (auto* dev = deviceManager.getCurrentAudioDevice())
+    {
+        sr = dev->getCurrentSampleRate();
+        bs = dev->getCurrentBufferSizeSamples();
+    }
+
+    preparing = true;
+    const auto spec = *missing;
+    const auto t0 = Time::getMillisecondCounterHiRes();
+
+    formatManager.createPluginInstanceAsync (spec.plugin, sr, bs,
+        [weak, spec, t0] (std::unique_ptr<AudioPluginInstance> instance, const String&)
+    {
+        auto* self = weak.get();
+        if (self == nullptr)
+            return;
+
+        if (instance == nullptr)
+        {
+            self->toPrepare.clear();
+            self->preparing = false;
+            return;
+        }
+
+        if (self->defaultStates.find (pluginKey (spec)) == self->defaultStates.end())
+        {
+            MemoryBlock fresh;
+            instance->getStateInformation (fresh);
+            self->defaultStates[pluginKey (spec)] = fresh;
+        }
+
+        CrashHandler::reassert();
+
+        auto proc = std::make_unique<SlotProcessor> (spec, std::move (instance), String(), MemoryBlock());
+        Block b;
+        b.proc = proc.get();
+        b.node = self->graph.addNode (std::move (proc), {}, UpdateKind::async);
+        self->parkSpare (b);
+
+        Logger::writeToLog ("Prepared a spare " + spec.plugin.name + " instance for the next preset in "
+                            + String (roundToInt (Time::getMillisecondCounterHiRes() - t0)) + " ms");
+
+        Timer::callAfterDelay (200, [weak] { if (auto* s = weak.get()) s->prepareNext(); });
+    });
 }

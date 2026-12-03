@@ -26,6 +26,10 @@ public:
     void setInputMode (int m)       { inputMode = m; }
     int getInputMode() const        { return inputMode.load(); }
     void setMuted (bool m)          { muted = m; }
+    /** Gain changes glide over this time instead of one audio block (crossfade stage of a gapless preset change). */
+    void setRampSeconds (float s)   { rampSeconds = s; }
+    /** True once a muted stage has faded all the way out. */
+    bool isSilent() const           { return muted.load() && lastGainOut.load() <= 0.0f; }
     /** Balance of a path output: -1 = hard left, 0 = centre (both sides at unity), +1 = hard right. */
     void setPan (float p)           { pan = jlimit (-1.0f, 1.0f, p); }
     float getPan() const            { return pan.load(); }
@@ -48,7 +52,7 @@ public:
 
     void prepareToPlay (double sampleRate, int) override
     {
-        lastGain = 1.0f;
+        lastGain = muted.load() ? 0.0f : 1.0f;
         envelope = 0.0f;
         gateGain = 1.0f;
         holdSamples = 0;
@@ -94,7 +98,13 @@ public:
         if (kind == Kind::input && gateEnabled.load())
             applyGate (buffer);
 
-        const float target = muted.load() ? 0.0f : Decibels::decibelsToGain (gainDb.load());
+        float target = muted.load() ? 0.0f : Decibels::decibelsToGain (gainDb.load());
+
+        if (const float ramp = rampSeconds.load(); ramp > 0.0f)
+        {
+            const float step = (float) n / (float) (ramp * sr);
+            target = target > lastGain ? jmin (target, lastGain + step) : jmax (target, lastGain - step);
+        }
 
         if (numCh >= 2)
         {
@@ -114,6 +124,7 @@ public:
             buffer.applyGainRamp (0, n, lastGain, target);
         }
         lastGain = target;
+        lastGainOut = target;
 
         for (int c = 0; c < jmin (2, numCh); ++c)
         {
@@ -183,6 +194,7 @@ private:
     std::atomic<float> gainDb { 0.0f };
     std::atomic<int> inputMode { stereo };
     std::atomic<bool> muted { false };
+    std::atomic<float> rampSeconds { 0.0f }, lastGainOut { 1.0f };
     std::atomic<float> pan { 0.0f };
     float lastPanL = 1.0f, lastPanR = 1.0f;
     std::array<std::atomic<float>, 2> peaks {};

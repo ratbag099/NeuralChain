@@ -20,12 +20,17 @@ public:
     std::vector<ModuleSpec> forPlugin (const String& pluginName) const;
     /** Names of the plugins that have modules, sorted. */
     StringArray pluginNames() const;
-    bool isEmpty() const noexcept                   { return entries.empty(); }
+    /** True if no Neural DSP plugin has been found (the built-in blocks are always there). */
+    bool isEmpty() const noexcept                   { return numPlugins == 0; }
     int getNumPlugins() const noexcept              { return numPlugins; }
     const StringArray& getUnsupported() const       { return unsupported; }
 
-    /** Amp, cab and EQ from the first plugin that has all three (the default chain). */
-    std::optional<std::array<ModuleSpec, 3>> defaultCore() const;
+    /** Amp, cab and EQ from the first plugin that has all three (the default chain); without Neural DSP plugins:
+        a NAM amp and an IR cab. */
+    std::vector<ModuleSpec> defaultCore() const;
+
+    /** The built-in blocks: NAM capture (as an amp or a pedal) and IR cab. Always available. */
+    static std::vector<Entry> nativeEntries();
 
 private:
     std::vector<Entry> entries;

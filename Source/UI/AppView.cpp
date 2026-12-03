@@ -1,4 +1,5 @@
 #include "UI/AppView.h"
+#include "Native/NativeBlocks.h"
 #include "Settings/AppSettings.h"
 
 namespace
@@ -127,6 +128,15 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
     editor.onClose = [this] { editor.setVisible (false); editor.setSlot (nullptr); grid.setHighlighted (nullptr); };
     editor.onSwap = [this] (SlotProcessor* s) { if (auto pos = engine.positionOf (s)) showPicker (*pos, s); };
     editor.onPluginWindow = [this] (SlotProcessor* s) { if (onOpenPluginWindow) onOpenPluginWindow (s); };
+    editor.onChooseFile = [this] (SlotProcessor* s) { showCaptures (s); };
+    picker.onNativePlaced = [this] (SlotProcessor* s) { showCaptures (s); };
+    capturesPanel.onPick = [this] (const File& f)
+    {
+        if (captureTarget != nullptr && engine.contains (captureTarget))
+            engine.setNativeFile (captureTarget, f);
+        toggleDrawer (-1);
+        grid.repaint();
+    };
     editor.onAllParameters = [this] (SlotProcessor* s) { paramsPanel.setSlot (s); toggleDrawer (paramsDrawer); };
     editor.onStompMenu = [this] (SlotProcessor* s) { showStompMenu (s); };
     addChildComponent (editor);
@@ -237,8 +247,23 @@ void AppView::setStatus (const String& s, bool warn)
     statusWarn = warn;
 }
 
+void AppView::showCaptures (SlotProcessor* s)
+{
+    auto* n = s != nullptr ? dynamic_cast<NativeBlock*> (s->getInner()) : nullptr;
+    if (n == nullptr)
+        return;
+
+    captureTarget = s;
+    capturesPanel.show (n->getKind() == NativeBlock::Kind::nam ? CapturesPanel::Kind::nam : CapturesPanel::Kind::ir, n->getFile());
+    if (openDrawer != capturesDrawer)
+        toggleDrawer (capturesDrawer);
+}
+
 void AppView::slotAboutToBeRemoved (SlotProcessor* s)
 {
+    if (captureTarget == s)
+        captureTarget = nullptr;
+
     gear.slotAboutToBeRemoved (s);
     grid.setHighlighted (nullptr);
 
@@ -250,6 +275,22 @@ void AppView::slotAboutToBeRemoved (SlotProcessor* s)
 
     if (paramsPanel.getSlot() == s)
         paramsPanel.setSlot (nullptr);
+}
+
+void AppView::slotReplaced (SlotProcessor* old, SlotProcessor* now)
+{
+    const bool editing = editor.getSlot() == old && editor.isVisible();
+    const bool params = paramsPanel.getSlot() == old;
+    const bool capturing = captureTarget == old;
+
+    slotAboutToBeRemoved (old);
+
+    if (editing)
+        openEditor (now);
+    if (params)
+        paramsPanel.setSlot (now);
+    if (capturing)
+        captureTarget = now;
 }
 
 //==============================================================================
@@ -312,6 +353,11 @@ void AppView::toggleDrawer (int index)
         case midiDrawer:     content = &midiPanel;    title = "MIDI  /  FOOT CONTROLLER"; break;
         case audioDrawer:    content = &audioPanel;   title = "AUDIO"; break;
         case pluginPresetsDrawer: content = &pluginPresetsPanel; title = "PLUGIN PRESETS  (tap one to build the chain from it)"; break;
+        case capturesDrawer:
+            content = &capturesPanel;
+            title = (captureTarget != nullptr && captureTarget->getSpec().role == ModuleRole::cab ? "CABINET IRs" : "NAM CAPTURES")
+                  + String ("  (tap one to load it)");
+            break;
         case paramsDrawer:   content = &paramsPanel;  title = paramsPanel.getSlot() != nullptr ? "ALL PARAMETERS" + dot + paramsPanel.getSlot()->getSpec().title() : String ("PARAMETERS"); break;
         default: break;
     }
@@ -574,7 +620,8 @@ namespace
             };
 
             line ("Audio processing (whole app)", String (roundToInt (engine.getAudioCpu() * 100.0f)) + " %", Theme::text, 20.0f, true);
-            line ("Blocks processing now", String (engine.getNumProcessingBlocks()) + " of " + String (engine.getNumSlots())
+            line ("Plugin instances", String (engine.getNumInstances()) + " for " + String (engine.getNumSlots()) + " blocks, "
+                    + String (engine.getNumProcessingBlocks()) + " processing"
                     + (engine.getNumSpareInstances() > 0 ? "  (+" + String (engine.getNumSpareInstances()) + " spare, asleep)" : String()),
                   Theme::dim2, 16.0f, false);
             line ("Last preset load", engine.getLastLoadReport().isEmpty() ? String ("-") : engine.getLastLoadReport(), Theme::dim2, 16.0f, false);
@@ -585,9 +632,13 @@ namespace
             {
                 if (++n > 10) break;
                 const float load = s->getCpuLoad() * 100.0f;
-                line (s->getSpec().title() + "  " + s->getSpec().sourceName(),
-                      s->isProcessing() ? String (load, 1) + " %" : String ("off - asleep"),
-                      s->isProcessing() ? Theme::text2 : Theme::faint, 16.0f, false);
+                String right = s->isProcessing() ? String (load, 1) + " %" : String ("off - asleep");
+                if (s->isGuest())
+                    right = s->getHost() != nullptr ? "in " + s->getHost()->getSpec().title() + "'s instance" : String ("loading");
+                else if (s->isShared())
+                    right << " (" << (int) s->getGuests().size() + 1 << " blocks)";
+                line (s->getSpec().title() + "  " + s->getSpec().sourceName(), right,
+                      s->isProcessing() || s->isGuest() ? Theme::text2 : Theme::faint, 16.0f, false);
             }
         }
 

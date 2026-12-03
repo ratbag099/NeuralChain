@@ -137,6 +137,9 @@ namespace ModuleTypes
 //==============================================================================
 String ModuleSpec::title() const
 {
+    if (label.isNotEmpty())
+        return label;
+
     if (ModuleTypes::isPedal (role))
         return ModuleTypes::humanise (effectTag);
 
@@ -156,6 +159,8 @@ std::unique_ptr<XmlElement> ModuleSpec::createXml() const
     xml->setAttribute ("section", sectionTag);
     xml->setAttribute ("effect", effectTag);
     xml->setAttribute ("type", effectType);
+    if (label.isNotEmpty())
+        xml->setAttribute ("label", label);
 
     if (auto d = plugin.createXml())
         xml->addChildElement (d.release());
@@ -176,5 +181,6 @@ std::optional<ModuleSpec> ModuleSpec::fromXml (const XmlElement& e)
     s.sectionTag = e.getStringAttribute ("section");
     s.effectTag = e.getStringAttribute ("effect");
     s.effectType = e.getStringAttribute ("type");
+    s.label = e.getStringAttribute ("label");
     return s;
 }

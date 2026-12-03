@@ -200,32 +200,50 @@ namespace NdspModel
     //==============================================================================
     bool isolate (XmlElement& appModel, const ModuleSpec& spec, bool moduleOn, int transposeSemitones)
     {
+        return isolateGroup (appModel, { Member { spec, moduleOn } }, transposeSemitones);
+    }
+
+    bool isolateGroup (XmlElement& appModel, const std::vector<Member>& members, int transposeSemitones)
+    {
         auto* params = parametersOf (appModel);
         if (params == nullptr)
             return false;
 
+        const bool hasAmp = std::any_of (members.begin(), members.end(), [] (auto& m) { return m.spec.role == ModuleRole::amp; });
+
         if (params->hasAttribute ("gateActive"))     setBool (*params, "gateActive", false);
-        if (params->hasAttribute ("doublerActive") && spec.role != ModuleRole::amp)
+        if (params->hasAttribute ("doublerActive") && ! hasAmp)
             setBool (*params, "doublerActive", false);
         if (params->hasAttribute ("transpose"))      params->setAttribute ("transpose", transposeSemitones);
 
-        bool found = false;
+        int found = 0;
 
         forEachKid (*params, [&] (XmlElement& s)
         {
             if (! s.hasAttribute ("sectionActive") || ! classifySection (s.getTagName()).has_value())
                 return;
 
-            if (s.getTagName() != spec.sectionTag)
+            const auto tag = s.getTagName();
+            const Member* core = nullptr;
+            bool hasPedal = false;
+
+            for (auto& m : members)
+                if (m.spec.sectionTag == tag)
+                {
+                    if (ModuleTypes::isCore (m.spec.role)) core = &m;
+                    else                                   hasPedal = true;
+                }
+
+            if (core != nullptr)
             {
-                setBool (s, "sectionActive", false);
+                setBool (s, "sectionActive", core->on);
+                ++found;
                 return;
             }
 
-            if (ModuleTypes::isCore (spec.role))
+            if (! hasPedal)
             {
-                setBool (s, "sectionActive", moduleOn);
-                found = true;
+                setBool (s, "sectionActive", false);
                 return;
             }
 
@@ -237,13 +255,110 @@ namespace NdspModel
                 if (! c.hasAttribute (active))
                     return;
 
-                const bool isModule = c.getTagName() == spec.effectTag;
-                setBool (c, active, isModule && moduleOn);
-                found = found || isModule;
+                bool on = false;
+                for (auto& m : members)
+                    if (m.spec.sectionTag == tag && m.spec.effectTag == c.getTagName())
+                    {
+                        on = m.on;
+                        ++found;
+                    }
+
+                setBool (c, active, on);
             });
         });
 
-        return found;
+        return found >= (int) members.size();
+    }
+
+    namespace
+    {
+        void copyDeep (XmlElement& dest, const XmlElement& src, const StringArray& skipAttrs)
+        {
+            for (int i = 0; i < src.getNumAttributes(); ++i)
+                if (! skipAttrs.contains (src.getAttributeName (i)))
+                    dest.setAttribute (src.getAttributeName (i), src.getAttributeValue (i));
+
+            for (auto* sk : const_cast<XmlElement&> (src).getChildIterator())
+                if (auto* dk = dest.getChildByName (sk->getTagName()))
+                    copyDeep (*dk, *sk, {});
+        }
+    }
+
+    void copyModule (XmlElement& dest, XmlElement& src, const ModuleSpec& spec, bool eqTakesChannel)
+    {
+        auto* ds = sectionOf (dest, spec.sectionTag);
+        auto* ss = sectionOf (src, spec.sectionTag);
+        if (ds == nullptr || ss == nullptr)
+            return;
+
+        if (ModuleTypes::isCore (spec.role))
+        {
+            copyDeep (*ds, *ss, { "sectionActive" });
+
+            if (spec.role == ModuleRole::amp || (spec.role == ModuleRole::eq && eqTakesChannel))
+                if (src.hasAttribute ("selectedAmp"))
+                    dest.setAttribute ("selectedAmp", src.getStringAttribute ("selectedAmp"));
+
+            if (spec.role == ModuleRole::cab && src.hasAttribute ("selectedCab"))
+                dest.setAttribute ("selectedCab", src.getStringAttribute ("selectedCab"));
+
+            if (spec.role == ModuleRole::amp)
+                if (auto* dp = parametersOf (dest))
+                    if (auto* sp = parametersOf (src))
+                        for (auto attr : { "doublerActive", "doublerSpread" })
+                            if (sp->hasAttribute (attr))
+                                dp->setAttribute (attr, sp->getStringAttribute (attr));
+            return;
+        }
+
+        auto* dc = findKid (*ds, spec.effectTag);
+        auto* sc = findKid (*ss, spec.effectTag);
+        if (dc != nullptr && sc != nullptr)
+            copyDeep (*dc, *sc, { spec.effectTag + "Active" });
+    }
+
+    int signalRank (XmlElement& appModel, const ModuleSpec& spec)
+    {
+        // The state lists its sections in no signal order (Petrucci X: wahComp, preFX, EQ, cab, amp, volume, postFX),
+        // so the role decides: pre-FX sections (in listed order) -> amp -> cab / EQ (linear, either order) -> post-FX.
+        auto* params = parametersOf (appModel);
+        if (params == nullptr)
+            return -1;
+
+        int preIndex = 0, postIndex = 0, result = -1;
+
+        forEachKid (*params, [&] (XmlElement& s)
+        {
+            const auto role = classifySection (s.getTagName());
+            if (! s.hasAttribute ("sectionActive") || ! role.has_value())
+                return;
+
+            int sectionRank = 0;
+            switch (*role)
+            {
+                case ModuleRole::pre:  sectionRank = 100 + ++preIndex;  break;
+                case ModuleRole::amp:  sectionRank = 200;               break;
+                case ModuleRole::cab:
+                case ModuleRole::eq:   sectionRank = 300;               break;
+                case ModuleRole::post: sectionRank = 400 + ++postIndex; break;
+            }
+
+            if (s.getTagName() != spec.sectionTag)
+                return;
+
+            int child = 0;
+            if (ModuleTypes::isPedal (spec.role))
+            {
+                int i = 0;
+                forEachKid (s, [&] (XmlElement& c) { ++i; if (c.getTagName() == spec.effectTag) child = i; });
+                if (child == 0)
+                    return;
+            }
+
+            result = sectionRank * 1000 + child;
+        });
+
+        return result;
     }
 
     bool isModuleOn (XmlElement& appModel, const ModuleSpec& spec)

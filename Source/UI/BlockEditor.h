@@ -26,7 +26,7 @@ public:
     SlotProcessor* getSlot() const noexcept     { return slot; }
 
     std::function<void()> onClose;
-    std::function<void (SlotProcessor*)> onSwap, onPluginWindow, onAllParameters, onStompMenu;
+    std::function<void (SlotProcessor*)> onSwap, onPluginWindow, onAllParameters, onStompMenu, onChooseFile;
 
     void resized() override;
     void paint (Graphics&) override;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(NeuralChain VERSION 0.5.0 LANGUAGES C CXX)
+project(NeuralChain VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,12 +11,31 @@ set_property(GLOBAL PROPERTY USE_FOLDERS YES)
 #   cmake -B build -DNEURALCHAIN_ASIO_SDK_PATH=C:/SDKs/asiosdk_2.3.3_2019-06-14
 set(NEURALCHAIN_ASIO_SDK_PATH "$ENV{ASIO_SDK_DIR}" CACHE PATH "Path to the ASIO SDK root (optional, enables ASIO)")
 
+# Built-in NAM capture player (Neural Amp Modeler core, MIT). Downloaded at configure time like JUCE.
+option(NEURALCHAIN_WITH_NAM "Build the built-in NAM capture block" ON)
+
 include(FetchContent)
 FetchContent_Declare(JUCE
     GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
     GIT_TAG        8.0.4
     GIT_SHALLOW    ON)
 FetchContent_MakeAvailable(JUCE)
+
+if(NEURALCHAIN_WITH_NAM)
+    # Sources only (SOURCE_SUBDIR points nowhere, so their own CMake projects are not configured).
+    FetchContent_Declare(nam_core
+        GIT_REPOSITORY https://github.com/sdatkinson/NeuralAmpModelerCore.git
+        GIT_TAG        v0.6.0
+        GIT_SHALLOW    ON
+        GIT_SUBMODULES ""
+        SOURCE_SUBDIR  no-cmake)
+    FetchContent_Declare(eigen
+        GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
+        GIT_TAG        3.4.0
+        GIT_SHALLOW    ON
+        SOURCE_SUBDIR  no-cmake)
+    FetchContent_MakeAvailable(nam_core eigen)
+endif()
 
 juce_add_gui_app(NeuralChain
     PRODUCT_NAME "NeuralChain"
@@ -35,6 +54,23 @@ endforeach()
 target_sources(NeuralChain PRIVATE ${NC_SOURCES})
 target_include_directories(NeuralChain PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
 
+if(NEURALCHAIN_WITH_NAM)
+    file(GLOB NAM_SOURCES "${nam_core_SOURCE_DIR}/NAM/*.cpp" "${nam_core_SOURCE_DIR}/NAM/wavenet/*.cpp")
+    target_sources(NeuralChain PRIVATE ${NAM_SOURCES})
+    target_include_directories(NeuralChain SYSTEM PRIVATE
+        "${nam_core_SOURCE_DIR}"
+        "${nam_core_SOURCE_DIR}/Dependencies/nlohmann"
+        "${eigen_SOURCE_DIR}")
+    target_compile_definitions(NeuralChain PRIVATE NEURALCHAIN_WITH_NAM=1 NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST)
+    # third-party code: no warnings, big objects on MSVC
+    if(MSVC)
+        set_source_files_properties(${NAM_SOURCES} PROPERTIES COMPILE_OPTIONS "/W0;/bigobj" COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
+    else()
+        set_source_files_properties(${NAM_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
+    endif()
+    message(STATUS "NeuralChain: built-in NAM block enabled")
+endif()
+
 target_compile_definitions(NeuralChain PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
@@ -43,6 +79,7 @@ target_compile_definitions(NeuralChain PRIVATE
     JUCE_PLUGINHOST_AU=0
     JUCE_PLUGINHOST_LADSPA=0
     JUCE_STRICT_REFCOUNTEDPOINTER=1
+    JUCE_JACK=1                         # Linux: JACK / PipeWire next to ALSA (ignored elsewhere)
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:NeuralChain,JUCE_PRODUCT_NAME>"
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:NeuralChain,JUCE_VERSION>")
 
@@ -52,7 +89,9 @@ if(MSVC)
     target_link_options(NeuralChain PRIVATE /DEBUG /OPT:REF /OPT:ICF)
 endif()
 
-if(WIN32 AND NEURALCHAIN_ASIO_SDK_PATH AND EXISTS "${NEURALCHAIN_ASIO_SDK_PATH}/common/asio.h")
+if(NOT WIN32)
+    message(STATUS "NeuralChain: ${CMAKE_SYSTEM_NAME} build - built-in NAM / IR blocks; Neural DSP plugins are Windows / macOS only")
+elseif(NEURALCHAIN_ASIO_SDK_PATH AND EXISTS "${NEURALCHAIN_ASIO_SDK_PATH}/common/asio.h")
     message(STATUS "NeuralChain: ASIO enabled (${NEURALCHAIN_ASIO_SDK_PATH})")
     target_compile_definitions(NeuralChain PRIVATE JUCE_ASIO=1)
     target_include_directories(NeuralChain PRIVATE
@@ -71,6 +110,7 @@ target_link_libraries(NeuralChain
         juce::juce_audio_formats
         juce::juce_audio_processors
         juce::juce_audio_utils
+        juce::juce_dsp
         juce::juce_gui_extra
     PUBLIC
         juce::juce_recommended_config_flags

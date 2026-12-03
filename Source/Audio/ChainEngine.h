@@ -2,6 +2,7 @@
 #include "Common.h"
 #include "Audio/SlotProcessor.h"
 #include "Audio/StageProcessor.h"
+#include <set>
 
 /** Grid position of a block. Path 0 = INPUT 1, path 1 = INPUT 2 (optional). Row 0 = main row, row 1 = parallel lane. */
 struct CellPos
@@ -53,8 +54,8 @@ public:
     bool isPathEnabled (int path) const                          { return path == 0 || path2Enabled; }
     void setPath2Enabled (bool);
 
-    float getLaneGainDb (int path, int branch) const             { return laneGain[(size_t) path][(size_t) branch]->getGainDb(); }
-    void setLaneGainDb (int path, int branch, float db)          { laneGain[(size_t) path][(size_t) branch]->setGainDb (db); markDirty(); }
+    float getLaneGainDb (int path, int branch) const             { return liveLane (path, branch)->getGainDb(); }
+    void setLaneGainDb (int path, int branch, float db)          { liveLane (path, branch)->setGainDb (db); markDirty(); }
     float getPathGainDb (int path) const                         { return pathOut[(size_t) path]->getGainDb(); }
     void setPathGainDb (int path, float db)                      { pathOut[(size_t) path]->setGainDb (db); markDirty(); }
     /** Stereo balance of a path's output, -1 (left) .. +1 (right): e.g. INPUT 1 left, INPUT 2 right. */
@@ -71,7 +72,10 @@ public:
     /** 'then' runs once the block is in place (not if the load failed or another preset was loaded meanwhile). */
     void placeModule (const ModuleSpec&, CellPos, std::function<void (SlotProcessor*)> then = {});
     /** Amp + its cab and EQ from the same plugin, placed after the amp in the same row (one tap in the picker). */
-    void placeRig (const ModuleSpec& amp, const std::optional<ModuleSpec>& cab, const std::optional<ModuleSpec>& eq, CellPos);
+    void placeRig (const ModuleSpec& amp, const std::optional<ModuleSpec>& cab, const std::optional<ModuleSpec>& eq, CellPos,
+                   std::function<void (SlotProcessor*)> thenAmp = {});
+    /** Built-in blocks: the NAM capture / IR the block plays (it is renamed after the file). */
+    void setNativeFile (SlotProcessor*, const File&);
     void removeModule (SlotProcessor*);
     /** Moves a block to another cell (swaps with the block there). Returns an error text if a rule forbids it. */
     String moveModule (SlotProcessor*, CellPos to);
@@ -88,6 +92,23 @@ public:
     void setMaxSpareInstances (int n);
     int getMaxSpareInstances() const noexcept                    { return maxSpares; }
     int getNumSpareInstances() const noexcept                    { return (int) spares.size(); }
+
+    /** Shared instances: neighbouring blocks of one plugin (in the plugin's own order, no gain set between them)
+        run in ONE instance - fewer instances to load, less CPU, the same sound. Groups form and split by themselves
+        as blocks are added, moved or removed. */
+    bool isSharingInstances() const noexcept                     { return shareInstances; }
+    void setShareInstances (bool);
+    /** Plugin instances the chain runs in (blocks minus shared ones). */
+    int getNumInstances() const;
+    /** Block gains go through here: a gain between shared blocks splits their group (and 0 dB joins it again). */
+    void setBlockGainDb (SlotProcessor*, bool input, float db);
+
+    /** Gapless preset changes: the old preset keeps playing while the new one is built, then they crossfade. */
+    bool isGapless() const noexcept                              { return gapless; }
+    void setGapless (bool on)                                    { gapless = on; }
+    /** Loads instances in the background (as spares) for presets that may come next, so changing to them is
+        quick. 'chains' = saved presets (XML). Runs one instance at a time while nothing else loads. */
+    void prepareInstancesFor (const std::vector<std::unique_ptr<XmlElement>>& chains);
 
     /** Amp / cab / EQ link: the cab and EQ blocks of the same plugin in the amp's row follow its channel. */
     bool isRigLinked() const noexcept                            { return rigLinked; }
@@ -160,6 +181,8 @@ public:
     String loadFromXml (const XmlElement&);
 
     std::function<void (SlotProcessor*)> onSlotAboutToBeRemoved;
+    /** A block got a new processor (it joined / left a shared instance): views showing 'old' should show 'now'. */
+    std::function<void (SlotProcessor* old, SlotProcessor* now)> onSlotReplaced;
     std::function<void (const String&)> onMessage;
 
 private:
@@ -171,6 +194,8 @@ private:
         CellPos pos;
         Node::Ptr node;
         SlotProcessor* proc = nullptr;
+
+        const ModuleSpec& spec() const          { return proc->getSpec(); }
     };
 
     struct LoadItem
@@ -184,6 +209,17 @@ private:
         std::optional<Block> reuse;       // instance picked for this item when the load started
         ValueTree preset;                 // plugin preset to apply (importPluginPreset)
         bool presetOn = true;
+        bool guest = false;               // shares the instance of a neighbouring item (no instance of its own)
+    };
+
+    /** One block (or load item) as the sharing rules see it. */
+    struct ShareEntry
+    {
+        CellPos pos;
+        const ModuleSpec* spec = nullptr;
+        float inDb = 0.0f, outDb = 0.0f;
+        XmlElement* model = nullptr;      // any state of this plugin (for the plugin's internal order)
+        bool usable = false;
     };
 
     struct Scene
@@ -206,6 +242,24 @@ private:
     void applyGlobals();
     void notify (const String&);
 
+    // shared instances
+    std::vector<ShareEntry> shareEntries (const std::vector<Block>&, std::optional<CellPos> skip) const;
+    std::vector<std::vector<size_t>> shareGroups (const std::vector<ShareEntry>&) const;
+    bool joinsGroup (const ModuleSpec&, CellPos) const;
+    void markGuests (std::vector<LoadItem>&);
+    void regroup();
+    void scheduleRegroup();
+    void promote (int blockId);
+    void replaceProc (Block&, Block replacement);
+    static void unlink (SlotProcessor*);
+
+    // gapless
+    void connectChain (const std::vector<Block>&, int side);
+    void startCrossfade();
+    void releaseOutgoing();
+    void prepareNext();
+    std::vector<LoadItem> itemsFromXml (const XmlElement&, bool forPreparing);
+
     void loadNext (std::shared_ptr<std::vector<LoadItem>>, size_t index, int gen);
     void beginLoad();                                   // current blocks -> reuse pool
     void startLoad (std::shared_ptr<std::vector<LoadItem>>);
@@ -213,6 +267,8 @@ private:
     void reclaimPending();                              // unplaced reuse instances of an interrupted load -> pool
     void finishLoad();
     void parkSpare (Block);
+    int spareCap() const;
+    void trimSpares();
     void syncLinked (SlotProcessor* amp);
     void syncAllLinked();
     void rememberEngagedStates();
@@ -230,19 +286,30 @@ private:
 
     Node::Ptr ioInNode, ioOutNode, masterNode;
     std::array<Node::Ptr, numPaths> inputNodes, pathOutNodes;
-    std::array<std::array<Node::Ptr, 2>, numPaths> laneGainNodes;
+    // per side (live preset / outgoing preset of a gapless change): lane levels and the crossfade stage
+    std::array<std::array<std::array<Node::Ptr, 2>, numPaths>, 2> laneGainNodes;
+    std::array<std::array<Node::Ptr, numPaths>, 2> fadeNodes;
     std::array<StageProcessor*, numPaths> inputs {}, pathOut {};
-    std::array<std::array<StageProcessor*, 2>, numPaths> laneGain {};
+    std::array<std::array<std::array<StageProcessor*, 2>, numPaths>, 2> laneGainSides {};
+    std::array<std::array<StageProcessor*, numPaths>, 2> fades {};
+    int liveSide = 0;
+    StageProcessor* liveLane (int path, int branch) const        { return laneGainSides[(size_t) liveSide][(size_t) path][(size_t) branch]; }
     StageProcessor* masterProc = nullptr;
 
     std::vector<Block> blocks;
     std::vector<Block> reusePool;        // previous preset's instances while a preset loads
     std::vector<Block> spares;           // instances kept for later presets (bypassed, unconnected)
+    std::vector<Block> outgoing;         // gapless change: the previous preset, playing until the new one is ready
+    bool outgoingPath2 = false;
+    std::set<int> promoting;             // guests that are getting an instance of their own
+    bool shareInstances = true, regroupPending = false, gapless = true;
+    std::vector<std::vector<LoadItem>> toPrepare;   // presets whose instances are being loaded in the background
+    bool preparing = false;
     std::map<String, MemoryBlock> defaultStates;   // plugin id -> state of a fresh instance
     std::shared_ptr<std::vector<LoadItem>> pendingItems;
     int maxSpares = 3;
     bool rigLinked = true, loadingPreset = false, dirtyAfterLoad = false;
-    int loadDone = 0, loadTotal = 0, loadNew = 0, loadReused = 0;
+    int loadDone = 0, loadTotal = 0, loadNew = 0, loadReused = 0, loadShared = 0;
     double loadStartMs = 0.0;
     String lastLoadReport;
     int nextId = 1;

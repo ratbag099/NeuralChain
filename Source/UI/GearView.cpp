@@ -196,7 +196,7 @@ namespace
             g.fillEllipse (switchArea().withSizeKeepingCentre (15.0f, 15.0f));
 
             left.removeFromTop (8.0f);
-            String title = "Amp";
+            String title = slot->getSpec().isNative() ? slot->getSpec().title() : String ("Amp");
             if (isPositiveAndBelow (selectedVariant, variants.size()))
                 title = ModuleTypes::humanise (variants[selectedVariant]);
             drawFittedLine (g, slot->isPlaceholder() ? "NOT LOADED" : title, left.removeFromTop (28.0f),
@@ -230,7 +230,7 @@ namespace
             }
 
             if (variants.isEmpty())
-                drawFittedLine (g, "AMP", ch, Justification::centred, Theme::font (14.0f, true), Theme::dim);
+                drawFittedLine (g, slot->getSpec().isNative() ? "NAM CAPTURE" : "AMP", ch, Justification::centred, Theme::font (14.0f, true), Theme::dim);
 
             paintSplitBadge (g);
         }
@@ -307,7 +307,9 @@ namespace
             const int cabs = slot->getCabCount();
             auto text = bottom;
             text.removeFromRight (24.0f);
-            drawFittedLine (g, slot->isPlaceholder() ? "NOT LOADED" : (cabs > 1 ? "Cab " + String (slot->getSelectedCab() + 1) + " / " + String (cabs) : String ("Cab")),
+            const String cabTitle = slot->getSpec().isNative() ? slot->getSpec().title()
+                                  : (cabs > 1 ? "Cab " + String (slot->getSelectedCab() + 1) + " / " + String (cabs) : String ("Cab"));
+            drawFittedLine (g, slot->isPlaceholder() ? "NOT LOADED" : cabTitle,
                             text.removeFromTop (21.0f), Justification::centredLeft, Theme::font (17.0f, true),
                             slot->isPlaceholder() ? Theme::danger : Theme::text);
             drawFittedLine (g, sourceText(), text, Justification::centredLeft, Theme::font (14.0f, true), sourceColour());

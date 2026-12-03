@@ -72,6 +72,22 @@ namespace NdspModel
         "Doubler" switch) and switched off everywhere else. Returns false if the module was not found. */
     bool isolate (XmlElement& appModel, const ModuleSpec&, bool moduleOn, int transposeSemitones);
 
+    /** Shared instance: several modules of one plugin running in ONE instance (neighbouring blocks). Every section
+        and pedal that no member uses is switched off; each member's section / pedal is set to its own on/off. The
+        doubler stays only if the group has the amp. */
+    struct Member { ModuleSpec spec; bool on = true; };
+    bool isolateGroup (XmlElement& appModel, const std::vector<Member>&, int transposeSemitones);
+
+    /** Copies one module's values (its section, or its pedal node, with everything below) from another state of the
+        same plugin. Amp: also the amp channel and the doubler; cab: the cab model; EQ: the channel only if
+        'eqTakesChannel' (no amp in the group). */
+    void copyModule (XmlElement& destAppModel, XmlElement& srcAppModel, const ModuleSpec&, bool eqTakesChannel);
+
+    /** Position of a module in the plugin's own signal chain: pre-FX sections -> amp -> cab / EQ -> post-FX, pedals in
+        their section's order. Cab and EQ are linear filters, so their order does not matter: they share a rank.
+        -1 if the module is not in this state. */
+    int signalRank (XmlElement& appModel, const ModuleSpec&);
+
     bool isModuleOn (XmlElement& appModel, const ModuleSpec&);
     void setModuleOn (XmlElement& appModel, const ModuleSpec&, bool on);
 

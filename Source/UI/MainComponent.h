@@ -37,6 +37,9 @@ private:
     void savePreset();
     void savePresetAt (int index);
     void deletePreset (int index);
+    /** Loads plugin instances in the background for the presets that may come next (next / previous / same bank). */
+    void prepareNeighbours (int index);
+    bool scanSettled = false;   // the first plugin scan has finished
     void importPluginPreset (const PluginPresets::Entry&, const String& pluginName);
     void renamePreset();
     void newPreset();

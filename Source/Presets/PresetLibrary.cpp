@@ -97,7 +97,10 @@ bool PresetLibrary::remove (int index)
     if (! exists (index))
         return false;
 
-    fileFor (index).moveToTrash();
+    auto file = fileFor (index);
+    if (! file.moveToTrash() && ! file.deleteFile())
+        return false;
+
     present[(size_t) index] = false;
     names[(size_t) index] = {};
     return true;
