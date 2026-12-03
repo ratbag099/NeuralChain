@@ -1,4 +1,4 @@
-# NeuralChain (v0.8.1)
+# NeuralChain (v0.9.2)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
@@ -6,6 +6,54 @@ blocks (which also run natively on Linux / Steam Deck). Quad Cortex-style grid w
 and presets on six footswitches (made for the Blackstar Live Logic), a tuner, metronome, looper and recorder,
 TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+
+## Changed in 0.9.2
+
+- Stage view: a single chain sits centred between the scene and the footswitches; with a parallel lane it moves up to fit both rows.
+- The group link is just the chain-link icon (no circle).
+
+## Changed in 0.9.1
+
+- The clasp that groups amp, cab and EQ sits on top of the group, in the middle.
+- Stage view: no "SIGNAL CHAIN" heading.
+
+## Changed in 0.9.1
+
+- The clasp that groups amp, cab and EQ sits on top of the group, in the middle.
+- Stage view: no "SIGNAL CHAIN" heading.
+
+## New in 0.9
+
+- **Stage view** (toolbar GRID | GEAR | STAGE, menu, or S): huge preset name and scene, the blocks as icons
+  (switched-off ones dimmed, parallel lane drawn under its blocks), double-size footswitch cards showing what each
+  switch does in the current mode, CPU and output bars. Footswitches keep working; tap to close, swipe for the
+  next / previous preset.
+- **New tuner**: arc gauge with a pointer, the note huge, how far off ("-7 cents tune up"), neighbouring notes,
+  the strings of a 6 / 7 / 8-string guitar with the nearest one lit, tunings (standard, drop, half / whole step
+  down, drop + half down), A = 415 .. 466 Hz with - / + (all remembered).
+- **Built-in blocks**: Volume Pedal (MIDI-learn VOLUME to your expression pedal; minimum level, audio taper) and
+  Utility (gain, balance, width, mono, invert phase) - no plugin needed.
+- **Output EQ** (tap MASTER -> OUTPUT EQ): low cut, bass, mid + frequency, treble, high cut on the main output, for
+  the room / PA. Global, not in presets.
+- **Level matching** (tap MASTER): SET AS TARGET on a preset that sounds right, then MATCH LEVEL on the others -
+  play for 6 s and the preset's master level is set so it is as loud as the target.
+- **A/B compare**: with unsaved edits an A/B button appears next to GRID | GEAR | STAGE - flip between your edits
+  (A) and the saved preset (B). Also in the menu.
+- **Preset search and tags**: search box in PRESETS (name or tag), tag chips to filter, TAGS mode to tag a preset.
+- **Copy / paste blocks**: block menu -> Copy block; paste from another block's menu (replaces it) or from the
+  PASTE button when adding a block to an empty slot - in any preset, with all its settings.
+- **Group amp, cab and EQ**: tap the link button on top of the amp, cab and EQ - dragging one moves all three
+  (saved with the preset). Tap again to ungroup.
+- **Spillover for scenes**: a delay / reverb (with its own instance) switched off by a scene or footswitch rings
+  out instead of cutting off. Uses the SPILLOVER switch in AUDIO.
+- **Touch gestures**: swipe across the preset name (or the stage view) for next / previous preset; spread two
+  fingers on the blocks for the gear view, pinch for the grid.
+- **Faster loading in separate-process mode**: a preset's new plugin instances start loading at the same time.
+
+## Fixed in 0.9
+
+- Gear view went blank after changing presets (throwing away a spare instance cleared every gear face).
+- The "Loading preset" box only shows once a load takes more than a second (no flicker on quick changes).
 
 ## Fixed in 0.8.1
 
