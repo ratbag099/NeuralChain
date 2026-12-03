@@ -55,9 +55,15 @@ void GridView::timerCallback()
         }
     }
 
-    if (changed || engine.isLoading() || wasLoading)
+    // the loading box only shows once a load has taken more than a second (quick changes from reused / spare
+    // instances finish without it - no flicker)
+    const bool loading = engine.isLoading();
+    if (loading && ! wasLoading)
+        loadingSinceMs = Time::getMillisecondCounter();
+    const bool boxNow = loading && Time::getMillisecondCounter() - loadingSinceMs >= 1000;
+    if (changed || boxNow || boxShown != boxNow)
         repaint();
-    wasLoading = engine.isLoading();
+    wasLoading = loading;
 
     // long-press on a block opens its menu
     if (pressed != nullptr && ! dragging && ! longPressFired && isMouseButtonDown()
@@ -217,7 +223,7 @@ void GridView::paint (Graphics& g)
             auto* s = engine.getAt ({ path, r, c });
             const bool isTarget = target && target->first == r && target->second == c;
 
-            if (s != nullptr && ! (dragging && s == pressed))
+            if (s != nullptr && ! isDragged (s))
             {
                 paintTile (g, s, area, 1.0f);
             }
@@ -237,25 +243,46 @@ void GridView::paint (Graphics& g)
                 Icons::draw (g, Icons::get (Icons::plus), area.withSizeKeepingCentre (30.0f, 30.0f), isTarget ? Theme::accent : Theme::faint);
             }
 
-            if (isTarget && s != nullptr && s != pressed)
+            if (isTarget && s != nullptr && ! isDragged (s))
             {
                 g.setColour (Theme::accent);
                 g.drawRoundedRectangle (area.reduced (1.5f), 17.0f, 3.0f);
             }
         }
 
-    if (dragging && pressed != nullptr)
+    // --- grouped amp / cab / EQ: an outline around the rig, and the clasp that groups / ungroups it
     {
-        auto r = cellArea (0, 0).withPosition (dragPos - dragOffset);
-        paintTile (g, pressed, r, 0.85f);
+        const auto rig = rigInRow();
+        if (engine.isRigGrouped() && ! rig.empty())
+        {
+            Rectangle<float> u;
+            for (auto* m : rig)
+                u = u.isEmpty() ? tileRect (m) : u.getUnion (tileRect (m));
+            g.setColour (Theme::accent.withAlpha (0.45f));
+            g.drawRoundedRectangle (u.expanded (5.0f), 22.0f, 2.0f);
+        }
+        if (auto clasp = claspArea())
+        {
+            // just the chain link: a dark halo keeps it readable over the group outline
+            const bool on = engine.isRigGrouped();
+            static const Path link = Drawable::parseSVGPath ("M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7");
+            Icons::draw (g, link, clasp->reduced (3.0f), Theme::bg, 6.0f);
+            Icons::draw (g, link, clasp->reduced (3.0f), on ? Theme::accent : Theme::dim, 2.6f);
+        }
     }
+
+    if (dragging && pressed != nullptr)
+        for (auto* m : dragGroup)
+            if (auto pos = engine.positionOf (m))
+                paintTile (g, m, cellArea (pos->row, pos->col) + dragDelta(), 0.85f);
 
     // --- shared instances: ropes between the blocks that run in one plugin instance
     if (! ropesStarted)
         syncRopes();   // first paint (or no display refresh yet): the ropes start at rest
     paintRopes (g);
 
-    if (engine.isLoading())
+    boxShown = engine.isLoading() && Time::getMillisecondCounter() - loadingSinceMs >= 1000 && wasLoading;
+    if (boxShown)
     {
         const auto [done, total] = engine.getLoadProgress();
         auto box = getLocalBounds().toFloat().withSizeKeepingCentre (420.0f, 96.0f);
@@ -278,8 +305,62 @@ void GridView::paint (Graphics& g)
     }
 }
 
+std::vector<SlotProcessor*> GridView::rigInRow() const
+{
+    for (int c = 0; c < ChainEngine::numCols; ++c)
+        if (auto* s = engine.getAt ({ path, 0, c }); s != nullptr && s->getSpec().role == ModuleRole::amp)
+        {
+            auto rig = engine.rigOf (s);
+            if (rig.size() >= 2)
+                return rig;
+        }
+    return {};
+}
+
+std::optional<Rectangle<float>> GridView::claspArea() const
+{
+    const auto rig = rigInRow();
+    if (rig.empty() || dragging)
+        return std::nullopt;
+    // on top of the group, in the middle: sits on the group's outline
+    Rectangle<float> u;
+    for (auto* m : rig)
+        u = u.isEmpty() ? tileRect (m) : u.getUnion (tileRect (m));
+    if (u.isEmpty())
+        return std::nullopt;
+    return Rectangle<float> (36.0f, 36.0f).withCentre ({ u.getCentreX(), u.getY() - 5.0f });
+}
+
+Point<float> GridView::dragDelta() const
+{
+    if (! pressedCell)
+        return {};
+    return (dragPos - dragOffset) - cellArea (pressedCell->first, pressedCell->second).getPosition();
+}
+
 void GridView::mouseDown (const MouseEvent& e)
 {
+    // a second finger (pinch): drop the press / drag of the first one
+    if (e.source.getIndex() != activeSource && (pressed != nullptr || dragging || pressedClasp) && e.source.isTouch())
+    {
+        pressed = nullptr;
+        dragging = false;
+        pressedClasp = false;
+        longPressFired = true;
+        repaint();
+        return;
+    }
+    activeSource = e.source.getIndex();
+    pressedClasp = false;
+    if (auto clasp = claspArea(); clasp && clasp->expanded (6.0f).contains (e.position))
+    {
+        pressedClasp = true;
+        pressed = nullptr;
+        pressedCell.reset();
+        dragging = false;
+        return;
+    }
+
     pressedCell = cellAt (e.position);
     pressed = pressedCell ? engine.getAt ({ path, pressedCell->first, pressedCell->second }) : nullptr;
     pressedLed = false;
@@ -302,11 +383,21 @@ void GridView::mouseDown (const MouseEvent& e)
         dragOffset = e.position - cell.getPosition();
         pressedLed = pressed != nullptr && ledArea (cell).contains (e.position);
     }
+
+    // a grouped amp / cab / EQ moves as one
+    dragGroup.clear();
+    if (pressed != nullptr)
+    {
+        if (engine.isRigGrouped())
+            dragGroup = engine.rigOf (pressed);
+        if (dragGroup.size() < 2)
+            dragGroup = { pressed };
+    }
 }
 
 void GridView::mouseDrag (const MouseEvent& e)
 {
-    if (pressed == nullptr || longPressFired)
+    if (e.source.getIndex() != activeSource || pressed == nullptr || longPressFired)
         return;
 
     if (! dragging && e.getDistanceFromDragStart() > 12)
@@ -321,6 +412,24 @@ void GridView::mouseDrag (const MouseEvent& e)
 
 void GridView::mouseUp (const MouseEvent& e)
 {
+    if (e.source.getIndex() != activeSource)
+        return;
+
+    if (pressedClasp)
+    {
+        pressedClasp = false;
+        if (e.mouseWasClicked())
+        {
+            const bool g = ! engine.isRigGrouped();
+            engine.setRigGrouped (g);
+            if (onError)
+                onError (g ? "Amp, cab and EQ grouped - drag one to move all three. Tap the clasp again to ungroup."
+                           : "Amp, cab and EQ ungrouped - each block moves on its own.");
+        }
+        repaint();
+        return;
+    }
+
     auto* p = pressed;
     const bool wasDragging = dragging;
     pressed = nullptr;
@@ -335,7 +444,8 @@ void GridView::mouseUp (const MouseEvent& e)
     {
         if (auto c = cellAt (e.position))
         {
-            const auto error = engine.moveModule (p, { path, c->first, c->second });
+            const CellPos to { path, c->first, c->second };
+            const auto error = dragGroup.size() > 1 ? engine.moveRig (p, to) : engine.moveModule (p, to);
             if (error.isNotEmpty() && onError)
                 onError (error);
         }
@@ -403,8 +513,9 @@ namespace
 
 Rectangle<float> GridView::tileRect (SlotProcessor* s) const
 {
-    if (dragging && s == pressed)
-        return cellArea (0, 0).withPosition (dragPos - dragOffset);
+    if (isDragged (s))
+        if (auto pos = engine.positionOf (s))
+            return cellArea (pos->row, pos->col) + dragDelta();
     if (auto pos = engine.positionOf (s); pos && pos->path == path)
         return cellArea (pos->row, pos->col);
     return {};

@@ -478,6 +478,7 @@ GearView::GearView (ChainEngine& e) : engine (e)
 
 GearView::~GearView()
 {
+    cancelPendingUpdate();
     engine.removeChangeListener (this);
 }
 
@@ -489,12 +490,27 @@ void GearView::setPath (int p)
     rebuild();
 }
 
-void GearView::slotAboutToBeRemoved (SlotProcessor*)
+void GearView::slotAboutToBeRemoved (SlotProcessor* s)
 {
-    tier1.items.clear();
-    tier2.items.clear();
-    faces.clear();
-    lastSignature = {};
+    // Only the face of that block goes (now - its timer polls the block); the view is rebuilt right after.
+    // Spare instances and spillover tails are removed too, and they were never on screen: the gear stays.
+    for (int i = faces.size(); --i >= 0;)
+    {
+        if (faces[i]->getSlot() != s)
+            continue;
+
+        for (auto* t : { &tier1, &tier2 })
+            for (size_t k = 0; k < t->items.size(); ++k)
+                if (t->items[k] == faces[i])
+                {
+                    t->items.erase (t->items.begin() + (long) k);
+                    t->arrowBefore.erase (t->arrowBefore.begin() + (long) k);
+                    break;
+                }
+        faces.remove (i);
+        lastSignature = {};
+        triggerAsyncUpdate();
+    }
 }
 
 String GearView::signature() const

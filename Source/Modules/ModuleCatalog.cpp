@@ -22,6 +22,8 @@ std::vector<ModuleCatalog::Entry> ModuleCatalog::nativeEntries()
     add (NativeBlock::Kind::nam, ModuleRole::amp, "nam", {}, {}, "NAM Amp");
     add (NativeBlock::Kind::nam, ModuleRole::pre, "nam", "namPedal", "drive", "NAM Pedal");
     add (NativeBlock::Kind::ir, ModuleRole::cab, "ir", {}, {}, "IR Cab");
+    add (NativeBlock::Kind::volume, ModuleRole::post, "volume", "nativeVolume", "volume", "Volume Pedal");
+    add (NativeBlock::Kind::utility, ModuleRole::pre, "utility", "nativeUtility", "utility", "Utility");
     return out;
 }
 

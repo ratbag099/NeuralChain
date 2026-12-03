@@ -23,15 +23,27 @@ public:
     static String shortLocation (int index);         // "03B"
 
     bool save (const ChainEngine&, int index, const String& name);
+    /** Saves a chain made by ChainEngine::createXml (A/B: the edits that are not on the engine right now). */
+    bool saveXml (const XmlElement& chain, int index, const String& name);
     /** Empty string on success. An empty slot is not an error: returns "empty". */
     String load (ChainEngine&, int index, String& nameOut);
     bool remove (int index);
     bool copy (int from, int to);
+
+    /** Tags ("lead", "clean", "high gain" ...), kept in the preset file. */
+    StringArray tagsOf (int index) const;
+    bool setTags (int index, const StringArray&);
+    /** Every tag used by a preset, sorted. */
+    StringArray allTags() const;
+    /** Name or a tag contains the text (any case), and the preset has the tag (if one is given). */
+    bool matches (int index, const String& text, const String& tag) const;
+    static StringArray parseTags (const String&);
 
     const File& getDirectory() const noexcept        { return dir; }
 
 private:
     File dir;
     std::array<String, numPresets> names;
+    std::array<StringArray, numPresets> tags;
     std::array<bool, numPresets> present {};
 };

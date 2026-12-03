@@ -16,7 +16,8 @@ namespace
     int categoryOrder (const String& key)
     {
         static const StringArray order { "amp", "cab", "eq", "drive", "boost", "distortion", "fuzz", "compressor", "wah",
-                                         "octaver", "pitch", "chorus", "flanger", "phaser", "tremolo", "delay", "reverb" };
+                                         "octaver", "pitch", "chorus", "flanger", "phaser", "tremolo", "delay", "reverb",
+                                         "volume", "utility" };
         const int i = order.indexOf (key);
         return i >= 0 ? i : 100;
     }
@@ -102,6 +103,15 @@ BlockPicker::BlockPicker (ChainEngine& e, ModuleCatalog& c) : engine (e), catalo
     addAndMakeVisible (search);
 
     rigButton.setFontSize (15.0f);
+    pasteButton.setFontSize (15.0f);
+    pasteButton.setIcon (Icons::plus);
+    pasteButton.onClick = [this]
+    {
+        const auto target = cell;
+        if (onClose) onClose();
+        if (onPaste) onPaste (target);
+    };
+    addChildComponent (pasteButton);
     rigButton.setToggleState ((bool) AppSettings::get().getValue ("addRigWithAmp", true), dontSendNotification);
     rigButton.onClick = [this] { AppSettings::get().setValue ("addRigWithAmp", rigButton.getToggleState()); };
     addChildComponent (rigButton);
@@ -155,6 +165,10 @@ void BlockPicker::show (CellPos c, SlotProcessor* cur)
     cell = c;
     current = cur;
     search.clear();
+
+    const auto paste = getPasteName ? getPasteName() : String();
+    pasteButton.setVisible (paste.isNotEmpty());
+    pasteButton.setButtonText ("PASTE " + paste.toUpperCase());
 
     all.clear();
     for (auto role : { ModuleRole::amp, ModuleRole::cab, ModuleRole::eq, ModuleRole::pre, ModuleRole::post })
@@ -249,7 +263,7 @@ void BlockPicker::rebuildCards()
         {
             // a built-in block opens the capture / IR browser once it is in place
             std::function<void (SlotProcessor*)> then;
-            if (spec.isNative())
+            if (spec.isNativeFile())
                 then = [safe = SafePointer<BlockPicker> (this)] (SlotProcessor* p)
                 {
                     if (safe != nullptr && p != nullptr && safe->onNativePlaced)
@@ -298,12 +312,16 @@ void BlockPicker::resized()
         search.setBounds (h.removeFromRight (420).withSizeKeepingCentre (420, 62));
         h.removeFromRight (14);
         rigButton.setBounds (h.removeFromRight (240).withSizeKeepingCentre (240, 56));
+        h.removeFromRight (14);
+        pasteButton.setBounds (h.removeFromRight (280).withSizeKeepingCentre (280, 56));
     }
 
     auto nav = r.removeFromLeft (390).reduced (20, 18).withTrimmedRight (-6);
     const int bw = (nav.getWidth() - 10) / 2;
+    const int rows = jmax (1, (categoryButtons.size() + 1) / 2);
+    const int step = jlimit (48, 64, nav.getHeight() / rows);   // more categories: shorter buttons, all in view
     for (int i = 0; i < categoryButtons.size(); ++i)
-        categoryButtons[i]->setBounds (nav.getX() + (i % 2) * (bw + 10), nav.getY() + (i / 2) * 64, bw, 56);
+        categoryButtons[i]->setBounds (nav.getX() + (i % 2) * (bw + 10), nav.getY() + (i / 2) * step, bw, step - 8);
 
     auto right = r.reduced (22, 18);
     sectionArea = right.removeFromTop (52);

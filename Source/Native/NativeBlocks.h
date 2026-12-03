@@ -5,7 +5,8 @@
 
 namespace nam { class DSP; }
 
-/** Blocks that run inside NeuralChain itself instead of a plugin: a NAM capture player and an IR cab.
+/** Blocks that run inside NeuralChain itself instead of a plugin: a NAM capture player, an IR cab, a volume pedal and
+    a utility block (gain, pan, width, mono, phase).
 
     They are served to the engine as plugins of the built-in "NeuralChain" format (see NativeFormat), so loading,
     saving, scenes, reuse and the CPU meter work exactly as for Neural DSP blocks. Each plays one file (a .nam
@@ -13,15 +14,19 @@ namespace nam { class DSP; }
 class NativeBlock : public AudioPluginInstance
 {
 public:
-    enum class Kind { nam, ir };
+    enum class Kind { nam, ir, volume, utility };
 
     explicit NativeBlock (Kind);
     ~NativeBlock() override;
 
     Kind getKind() const noexcept                           { return kind; }
 
+    /** NAM and IR blocks play a file; volume and utility blocks have none. */
+    static bool usesFile (Kind k)                            { return k == Kind::nam || k == Kind::ir; }
+    bool usesFile() const                                    { return usesFile (kind); }
+
     /** Loads the file in the background; the block keeps playing the old one until the new one is ready. */
-    virtual void loadFile (const File&) = 0;
+    virtual void loadFile (const File&) {}
     File getFile() const                                     { return file; }
     /** "Loading ...", "No capture loaded", "Mesa Rectifier - 48 kHz", an error ... */
     String getStatus() const;
@@ -29,7 +34,8 @@ public:
     String getWildcard() const                               { return kind == Kind::nam ? "*.nam" : "*.wav;*.aif;*.aiff;*.flac"; }
 
     static PluginDescription describe (Kind);
-    static String identifierFor (Kind k)                     { return k == Kind::nam ? "native:nam" : "native:ir"; }
+    static String identifierFor (Kind k);
+    static std::optional<Kind> kindFor (const String& identifier);
 
     // AudioPluginInstance
     void fillInPluginDescription (PluginDescription& d) const override { d = describe (kind); }
@@ -51,6 +57,9 @@ public:
 protected:
     void setStatus (const String&);
     AudioParameterFloat* addDb (const String& id, const String& name, float min, float max, float def);
+    AudioParameterFloat* addFloat (const String& id, const String& name, float min, float max, float step, float def,
+                                   std::function<String (float)> text);
+    AudioParameterBool* addBool (const String& id, const String& name, bool def);
 
     const Kind kind;
     File file;
@@ -121,14 +130,52 @@ private:
 };
 
 //==============================================================================
-/** The built-in "plugin format" that creates NAM and IR blocks. Never scans: its two plugins always exist. */
+/** Volume pedal without a plugin: level 0 .. 100 % (MIDI-learn it to the expression pedal), a minimum level at the
+    heel, audio (squared) or linear taper. Glides between values so a pedal sweep does not zipper. */
+class VolumeBlock final : public NativeBlock
+{
+public:
+    VolumeBlock();
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    void processBlock (AudioBuffer<float>&, MidiBuffer&) override;
+
+    /** 0 .. 1 gain for the pedal position (0 .. 1), the minimum (0 .. 1) and the taper. */
+    static float gainFor (float position, float minimum, bool audioTaper);
+
+private:
+    AudioParameterFloat *volume, *minimum;
+    AudioParameterBool* audioTaper;
+    LinearSmoothedValue<float> gain;
+};
+
+//==============================================================================
+/** Utility: gain, balance, stereo width, mono sum and phase invert. */
+class UtilityBlock final : public NativeBlock
+{
+public:
+    UtilityBlock();
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    void processBlock (AudioBuffer<float>&, MidiBuffer&) override;
+
+private:
+    AudioParameterFloat *gainDb, *pan, *width;
+    AudioParameterBool *mono, *invert;
+    LinearSmoothedValue<float> gainL, gainR, side;
+};
+
+//==============================================================================
+/** The built-in "plugin format" that creates the native blocks. Never scans: its plugins always exist. */
 class NativeFormat final : public AudioPluginFormat
 {
 public:
     String getName() const override                                         { return "NeuralChain"; }
     void findAllTypesForFile (OwnedArray<PluginDescription>&, const String&) override;
     bool fileMightContainThisPluginType (const String& f) override          { return f.startsWith ("native:"); }
-    String getNameOfPluginFromIdentifier (const String& f) override         { return f == "native:ir" ? "IR Loader" : "NAM"; }
+    String getNameOfPluginFromIdentifier (const String& f) override         { auto k = NativeBlock::kindFor (f); return k ? NativeBlock::describe (*k).name : String ("NAM"); }
     bool pluginNeedsRescanning (const PluginDescription&) override          { return false; }
     bool doesPluginStillExist (const PluginDescription&) override           { return true; }
     bool canScanForPlugins() const override                                 { return false; }

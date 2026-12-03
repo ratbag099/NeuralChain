@@ -2,6 +2,7 @@
 #include "Common.h"
 #include "Audio/Looper.h"
 #include "Audio/Metronome.h"
+#include "Audio/OutputEq.h"
 #include "Audio/Recorder.h"
 #include "Audio/Tempo.h"
 #include "Audio/Tuner.h"
@@ -60,6 +61,8 @@ public:
             Metronome::get().prepare (samplesPerBlock);
             Looper::get().prepare (sampleRate, samplesPerBlock);
             Recorder::get().prepare (sampleRate);
+            OutputEq::get().prepare (sampleRate);
+            LevelMatch::get().prepare (sampleRate);
         }
 
         lastGain = muted.load() ? 0.0f : 1.0f;
@@ -141,11 +144,13 @@ public:
         lastGain = target;
         lastGainOut = target;
 
-        // after the master level: the looper (records the output, adds the loop), the recorder (output + loop),
-        // then the metronome click (its own level; not recorded). Silent while the output is muted.
+        // after the master level: the level-match meter, the global output EQ, the looper (records the output, adds
+        // the loop), the recorder (output + loop), then the metronome click (its own level; not recorded).
         if (kind == Kind::master)
         {
             const bool audible = ! muted.load();
+            LevelMatch::get().process (buffer);
+            OutputEq::get().process (buffer);
             Looper::get().process (buffer, audible);
             Recorder::get().process (buffer);
             Metronome::get().process (buffer, ppqStart, ppqEnd, sr, audible);

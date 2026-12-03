@@ -621,7 +621,7 @@ AudioPanel::AudioPanel (AudioDeviceManager& dm, ChainEngine& e)
     path2Gain = knob ("Input 2 path level", -48.0, 12.0, 0.0, [this] { return (double) engine.getPathGainDb (1); },
                       [this] (double v) { engine.setPathGainDb (1, (float) v); }, db);
     refPitch = knob ("Tuner reference", 430.0, 450.0, 440.0, [] { return (double) Tuner::get().getReferenceHz(); },
-                     [] (double v) { Tuner::get().setReferenceHz ((float) v); }, [] (double v) { return "A = " + String (v, 0) + " Hz"; });
+                     [] (double v) { Tuner::get().setReferenceHz ((float) v); AppSettings::get().setValue ("tunerRef", v); }, [] (double v) { return "A = " + String (v, 0) + " Hz"; });
 
     auto panText = [] (double v)
     {

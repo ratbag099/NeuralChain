@@ -29,11 +29,33 @@ NativeBlock::~NativeBlock()
     *alive = false;   // background loads that finish later drop their result
 }
 
+String NativeBlock::identifierFor (Kind k)
+{
+    switch (k)
+    {
+        case Kind::ir:      return "native:ir";
+        case Kind::volume:  return "native:volume";
+        case Kind::utility: return "native:utility";
+        case Kind::nam:     break;
+    }
+    return "native:nam";
+}
+
+std::optional<NativeBlock::Kind> NativeBlock::kindFor (const String& id)
+{
+    for (auto k : { Kind::nam, Kind::ir, Kind::volume, Kind::utility })
+        if (id == identifierFor (k))
+            return k;
+    return std::nullopt;
+}
+
 PluginDescription NativeBlock::describe (Kind k)
 {
     PluginDescription d;
-    d.name = k == Kind::nam ? "NAM" : "IR Loader";
-    d.descriptiveName = k == Kind::nam ? "Neural Amp Modeler capture player" : "Cabinet impulse response";
+    d.name = k == Kind::nam ? "NAM" : (k == Kind::ir ? "IR Loader" : (k == Kind::volume ? "Volume" : "Utility"));
+    d.descriptiveName = k == Kind::nam ? "Neural Amp Modeler capture player"
+                      : (k == Kind::ir ? "Cabinet impulse response"
+                      : (k == Kind::volume ? "Volume pedal" : "Gain, balance, width, mono, phase"));
     d.pluginFormatName = "NeuralChain";
     d.category = "Effect";
     d.manufacturerName = "NeuralChain";
@@ -62,6 +84,24 @@ void NativeBlock::setStatus (const String& s)
     status = s;
 }
 
+AudioParameterFloat* NativeBlock::addFloat (const String& id, const String& name, float min, float max, float step, float def,
+                                           std::function<String (float)> text)
+{
+    auto p = std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, NormalisableRange<float> (min, max, step), def,
+                                                    AudioParameterFloatAttributes().withStringFromValueFunction ([text] (float v, int) { return text (v); }));
+    auto* raw = p.get();
+    addHostedParameter (std::unique_ptr<HostedParameter> (p.release()));
+    return raw;
+}
+
+AudioParameterBool* NativeBlock::addBool (const String& id, const String& name, bool def)
+{
+    auto p = std::make_unique<AudioParameterBool> (ParameterID { id, 1 }, name, def);
+    auto* raw = p.get();
+    addHostedParameter (std::unique_ptr<HostedParameter> (p.release()));
+    return raw;
+}
+
 AudioParameterFloat* NativeBlock::addDb (const String& id, const String& name, float min, float max, float def)
 {
     auto p = std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, NormalisableRange<float> (min, max, 0.1f), def,
@@ -74,8 +114,9 @@ AudioParameterFloat* NativeBlock::addDb (const String& id, const String& name, f
 void NativeBlock::getStateInformation (MemoryBlock& dest)
 {
     XmlElement xml ("NeuralChainBlock");
-    xml.setAttribute ("kind", kind == Kind::nam ? "nam" : "ir");
-    xml.setAttribute ("file", file.getFullPathName());
+    xml.setAttribute ("kind", identifierFor (kind).fromFirstOccurrenceOf (":", false, false));
+    if (usesFile())
+        xml.setAttribute ("file", file.getFullPathName());
 
     for (auto* p : getParameters())
         if (auto* r = dynamic_cast<RangedAudioParameter*> (p))
@@ -96,7 +137,7 @@ void NativeBlock::setStateInformation (const void* data, int size)
                 r->setValueNotifyingHost (r->convertTo0to1 ((float) xml->getDoubleAttribute (r->getParameterID())));
 
     const File f (xml->getStringAttribute ("file"));
-    if (f.getFullPathName().isNotEmpty() && f != file)
+    if (usesFile() && f.getFullPathName().isNotEmpty() && f != file)
         loadFile (f);
 }
 
@@ -397,20 +438,105 @@ void IrBlock::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 }
 
 //==============================================================================
+VolumeBlock::VolumeBlock() : NativeBlock (Kind::volume)
+{
+    auto pct = [] (float v) { return String (roundToInt (v)) + " %"; };
+    volume  = addFloat ("volume", "Volume", 0.0f, 100.0f, 0.1f, 100.0f, pct);
+    minimum = addFloat ("minimum", "Minimum", 0.0f, 100.0f, 1.0f, 0.0f, pct);
+    audioTaper = addBool ("taper", "Audio taper", true);
+    setStatus ("Volume pedal - MIDI-learn VOLUME to your expression pedal");
+}
+
+float VolumeBlock::gainFor (float position, float minimumLevel, bool taper)
+{
+    const float p = jlimit (0.0f, 1.0f, position);
+    const float curve = taper ? p * p : p;
+    const float m = jlimit (0.0f, 1.0f, minimumLevel);
+    return m + (1.0f - m) * curve;
+}
+
+void VolumeBlock::prepareToPlay (double sampleRate, int)
+{
+    gain.reset (sampleRate, 0.02);
+    gain.setCurrentAndTargetValue (gainFor (volume->get() / 100.0f, minimum->get() / 100.0f, audioTaper->get()));
+}
+
+void VolumeBlock::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
+{
+    gain.setTargetValue (gainFor (volume->get() / 100.0f, minimum->get() / 100.0f, audioTaper->get()));
+    const int n = buffer.getNumSamples(), numCh = jmin (2, buffer.getNumChannels());
+
+    if (! gain.isSmoothing())
+    {
+        buffer.applyGain (gain.getTargetValue());
+        return;
+    }
+
+    for (int i = 0; i < n; ++i)
+    {
+        const float g = gain.getNextValue();
+        for (int c = 0; c < numCh; ++c)
+            buffer.setSample (c, i, buffer.getSample (c, i) * g);
+    }
+}
+
+//==============================================================================
+UtilityBlock::UtilityBlock() : NativeBlock (Kind::utility)
+{
+    gainDb = addDb ("gain", "Gain", -24.0f, 24.0f, 0.0f);
+    pan = addFloat ("pan", "Balance", -100.0f, 100.0f, 1.0f, 0.0f,
+                    [] (float v) { const int p = roundToInt (v); return p == 0 ? String ("Centre") : (p < 0 ? "L " : "R ") + String (std::abs (p)); });
+    width = addFloat ("width", "Width", 0.0f, 200.0f, 1.0f, 100.0f, [] (float v) { return String (roundToInt (v)) + " %"; });
+    mono = addBool ("mono", "Mono", false);
+    invert = addBool ("invert", "Invert phase", false);
+    setStatus ("Gain, balance, stereo width, mono, phase");
+}
+
+void UtilityBlock::prepareToPlay (double sampleRate, int)
+{
+    for (auto* v : { &gainL, &gainR, &side })
+        v->reset (sampleRate, 0.02);
+    gainL.setCurrentAndTargetValue (1.0f);
+    gainR.setCurrentAndTargetValue (1.0f);
+    side.setCurrentAndTargetValue (1.0f);
+}
+
+void UtilityBlock::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
+{
+    if (buffer.getNumChannels() < 2)
+        return;
+
+    const float g = Decibels::decibelsToGain (gainDb->get()) * (invert->get() ? -1.0f : 1.0f);
+    const float p = pan->get() / 100.0f;
+    gainL.setTargetValue (g * (p > 0.0f ? 1.0f - p : 1.0f));
+    gainR.setTargetValue (g * (p < 0.0f ? 1.0f + p : 1.0f));
+    side.setTargetValue (mono->get() ? 0.0f : width->get() / 100.0f);
+
+    auto* l = buffer.getWritePointer (0);
+    auto* r = buffer.getWritePointer (1);
+    for (int i = 0; i < buffer.getNumSamples(); ++i)
+    {
+        const float m = 0.5f * (l[i] + r[i]);
+        const float s = 0.5f * (l[i] - r[i]) * side.getNextValue();
+        l[i] = (m + s) * gainL.getNextValue();
+        r[i] = (m - s) * gainR.getNextValue();
+    }
+}
+
+//==============================================================================
 void NativeFormat::findAllTypesForFile (OwnedArray<PluginDescription>& results, const String& id)
 {
-    if (id == NativeBlock::identifierFor (NativeBlock::Kind::nam))
-        results.add (new PluginDescription (NativeBlock::describe (NativeBlock::Kind::nam)));
-    else if (id == NativeBlock::identifierFor (NativeBlock::Kind::ir))
-        results.add (new PluginDescription (NativeBlock::describe (NativeBlock::Kind::ir)));
+    if (auto k = NativeBlock::kindFor (id))
+        results.add (new PluginDescription (NativeBlock::describe (*k)));
 }
 
 void NativeFormat::createPluginInstance (const PluginDescription& d, double, int, PluginCreationCallback callback)
 {
-    if (d.fileOrIdentifier == NativeBlock::identifierFor (NativeBlock::Kind::nam))
-        callback (std::make_unique<NamBlock>(), {});
-    else if (d.fileOrIdentifier == NativeBlock::identifierFor (NativeBlock::Kind::ir))
-        callback (std::make_unique<IrBlock>(), {});
+    const auto k = NativeBlock::kindFor (d.fileOrIdentifier);
+    if (k == NativeBlock::Kind::nam)          callback (std::make_unique<NamBlock>(), {});
+    else if (k == NativeBlock::Kind::ir)      callback (std::make_unique<IrBlock>(), {});
+    else if (k == NativeBlock::Kind::volume)  callback (std::make_unique<VolumeBlock>(), {});
+    else if (k == NativeBlock::Kind::utility) callback (std::make_unique<UtilityBlock>(), {});
     else
         callback (nullptr, "Unknown built-in block: " + d.fileOrIdentifier);
 }

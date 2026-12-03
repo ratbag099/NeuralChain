@@ -48,7 +48,8 @@ private:
         CAB · EQ · POST FX       [cab]  >  [EQ]  >  [pedal] [pedal] [pedal] [+]      OUT 1
     Lane blocks appear in their column position with a SPLIT badge. */
 class GearView final : public Component,
-                       private ChangeListener
+                       private ChangeListener,
+                       private AsyncUpdater
 {
 public:
     explicit GearView (ChainEngine&);
@@ -76,6 +77,7 @@ private:
     class AddTile;
 
     void changeListenerCallback (ChangeBroadcaster*) override;
+    void handleAsyncUpdate() override     { rebuild(); }
     void rebuild();
     String signature() const;
     void layoutTier (Tier&, Viewport&, Rectangle<int>);

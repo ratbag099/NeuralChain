@@ -38,8 +38,11 @@ void PresetLibrary::rescan()
             if (name.isEmpty())
                 if (auto xml = parseXML (f))
                     name = xml->getStringAttribute ("name");
-            name = name.replace ("&quot;", "\"").replace ("&apos;", "'").replace ("&lt;", "<").replace ("&gt;", ">").replace ("&amp;", "&");
+            auto unescape = [] (const String& t) { return t.replace ("&quot;", "\"").replace ("&apos;", "'").replace ("&lt;", "<").replace ("&gt;", ">").replace ("&amp;", "&"); };
+            name = unescape (name);
             names[(size_t) i] = name.isNotEmpty() ? name : String ("Untitled");
+            if (head.contains (" tags=\""))
+                tags[(size_t) i] = parseTags (unescape (head.fromFirstOccurrenceOf (" tags=\"", false, false).upToFirstOccurrenceOf ("\"", false, false)));
         }
     }
 }
@@ -59,14 +62,24 @@ bool PresetLibrary::save (const ChainEngine& engine, int index, const String& na
     if (! isPositiveAndBelow (index, numPresets) || engine.isLoading())
         return false;
 
-    auto xml = engine.createXml();
+    return saveXml (*engine.createXml(), index, name);
+}
+
+bool PresetLibrary::saveXml (const XmlElement& chain, int index, const String& name)
+{
+    if (! isPositiveAndBelow (index, numPresets))
+        return false;
+
+    auto xml = std::make_unique<XmlElement> (chain);
     xml->setAttribute ("name", name);
 
     // keep "name" first so rescan() finds it without parsing the whole file
     XmlElement root ("NeuralChain");
     root.setAttribute ("name", name);
+    if (! tags[(size_t) index].isEmpty())
+        root.setAttribute ("tags", tags[(size_t) index].joinIntoString (","));
     for (int i = 0; i < xml->getNumAttributes(); ++i)
-        if (xml->getAttributeName (i) != "name")
+        if (xml->getAttributeName (i) != "name" && xml->getAttributeName (i) != "tags")
             root.setAttribute (xml->getAttributeName (i), xml->getAttributeValue (i));
     for (auto* c : xml->getChildIterator())
         root.addChildElement (new XmlElement (*c));
@@ -103,6 +116,7 @@ bool PresetLibrary::remove (int index)
 
     present[(size_t) index] = false;
     names[(size_t) index] = {};
+    tags[(size_t) index] = {};
     return true;
 }
 
@@ -116,5 +130,78 @@ bool PresetLibrary::copy (int from, int to)
 
     present[(size_t) to] = true;
     names[(size_t) to] = names[(size_t) from];
+    tags[(size_t) to] = tags[(size_t) from];
     return true;
+}
+
+StringArray PresetLibrary::parseTags (const String& text)
+{
+    StringArray out;
+    for (auto t : StringArray::fromTokens (text, ",", ""))
+    {
+        t = t.trim().toLowerCase().removeCharacters ("\"<>&");
+        if (t.isNotEmpty())
+            out.addIfNotAlreadyThere (t);
+    }
+    return out;
+}
+
+StringArray PresetLibrary::tagsOf (int index) const
+{
+    return isPositiveAndBelow (index, numPresets) ? tags[(size_t) index] : StringArray();
+}
+
+bool PresetLibrary::setTags (int index, const StringArray& t)
+{
+    if (! exists (index))
+        return false;
+
+    auto xml = parseXML (fileFor (index));
+    if (xml == nullptr)
+        return false;
+
+    // name first, tags second: rescan() reads both from the start of the file
+    XmlElement root ("NeuralChain");
+    root.setAttribute ("name", xml->getStringAttribute ("name", names[(size_t) index]));
+    if (! t.isEmpty())
+        root.setAttribute ("tags", t.joinIntoString (","));
+    for (int i = 0; i < xml->getNumAttributes(); ++i)
+        if (xml->getAttributeName (i) != "name" && xml->getAttributeName (i) != "tags")
+            root.setAttribute (xml->getAttributeName (i), xml->getAttributeValue (i));
+    for (auto* c : xml->getChildIterator())
+        root.addChildElement (new XmlElement (*c));
+
+    if (! fileFor (index).replaceWithText (root.toString()))
+        return false;
+    tags[(size_t) index] = t;
+    return true;
+}
+
+StringArray PresetLibrary::allTags() const
+{
+    StringArray out;
+    for (int i = 0; i < numPresets; ++i)
+        if (present[(size_t) i])
+            for (auto& t : tags[(size_t) i])
+                out.addIfNotAlreadyThere (t);
+    out.sort (true);
+    return out;
+}
+
+bool PresetLibrary::matches (int index, const String& text, const String& tag) const
+{
+    if (! exists (index))
+        return false;
+    const auto& t = tags[(size_t) index];
+    if (tag.isNotEmpty() && ! t.contains (tag))
+        return false;
+    const auto q = text.trim();
+    if (q.isEmpty())
+        return true;
+    if (names[(size_t) index].containsIgnoreCase (q))
+        return true;
+    for (auto& x : t)
+        if (x.containsIgnoreCase (q))
+            return true;
+    return false;
 }

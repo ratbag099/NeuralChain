@@ -56,6 +56,12 @@ private:
     void exportChain();
     void rememberCurrent();
     void updateHeader();
+    /** A/B: flips between the unsaved edits (A) and the saved preset (B). */
+    void toggleCompare();
+    int compareState() const;          // 0 nothing to compare, 1 edits to compare, 2 on A (edits), 3 on B (saved)
+    void editTags (int index);
+    std::unique_ptr<XmlElement> abStored;   // the side not on the engine right now
+    bool abOnSaved = false;
     void showMenu();
 
     void togglePluginWindow (SlotProcessor*);

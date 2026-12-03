@@ -76,17 +76,42 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
                   AudioDeviceManager& dm, FootController& f, PresetLibrary& lib)
     : engine (e), catalog (cat), foot (f), library (lib),
       header (e), grid (e), gear (e), footer (e, f),
-      editor (e), picker (e, cat), pluginPresetsPanel (cat),
+      editor (e), picker (e, cat), stage (e, f), pluginPresetsPanel (cat),
       pluginsPanel (known, scanner, cat), paramsPanel (e), midiPanel (f, e), audioPanel (dm, e)
 {
     addAndMakeVisible (header);
     addAndMakeVisible (grid);
     addChildComponent (gear);
+
+    pinch.onPinch = [this] (bool spread)
+    {
+        if (spread != gear.isVisible())
+        {
+            setGearView (spread);
+            showMessage (spread ? "Gear view (pinch to go back to the grid)" : "Grid", 1500);
+        }
+    };
+    grid.addMouseListener (&pinch, true);
+    gear.addMouseListener (&pinch, true);
     addAndMakeVisible (footer);
 
     viewToggle.setFontSize (17.0f);
-    viewToggle.onChange = [this] (int i) { setGearView (i == 1); };
+    viewToggle.onChange = [this] (int i)
+    {
+        if (i == 2)
+        {
+            viewToggle.setSelected (gear.isVisible() ? 1 : 0);
+            toggleStageView();
+            return;
+        }
+        setGearView (i == 1);
+    };
     addAndMakeVisible (viewToggle);
+
+    compareButton.setFontSize (15.0f);
+    compareButton.setClickingTogglesState (false);
+    compareButton.onClick = [this] { if (onCompare) onCompare(); };
+    addChildComponent (compareButton);
 
     pathTabs.setFontSize (17.0f);
     pathTabs.onChange = [this] (int i) { grid.setPath (i); gear.setPath (i); };
@@ -148,6 +173,16 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
     addChildComponent (picker);
 
     tuner.onClose = [this] { toggleTuner(); };
+
+    stage.getLocation = [this] { return header.getLocation(); };
+    stage.getName = [this] { return header.getName(); };
+    stage.getCpu = [this] { return footer.getShownCpu(); };
+    stage.getLevel = [this] { return footer.getShownLevel(); };
+    stage.getPath = [this] { return currentPath(); };
+    stage.onClose = [this] { toggleStageView(); };
+    stage.onPrevPreset = [this] { if (onPrevPreset) onPrevPreset(); };
+    stage.onNextPreset = [this] { if (onNextPreset) onNextPreset(); };
+    addChildComponent (stage);
     addChildComponent (tuner);
 
     paramsPanel.onOpenPluginWindow = [this] (SlotProcessor* s) { if (onOpenPluginWindow) onOpenPluginWindow (s); };
@@ -158,6 +193,12 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
     presetsPanel.onLoad = [this] (int i) { if (onLoadPreset) onLoadPreset (i); };
     presetsPanel.onSaveHere = [this] (int i) { if (onSavePresetAt) onSavePresetAt (i); };
     presetsPanel.onDelete = [this] (int i) { if (onDeletePreset) onDeletePreset (i); };
+    presetsPanel.onEditTags = [this] (int i) { if (onEditPresetTags) onEditPresetTags (i); };
+    presetsPanel.getTags = [this] (int i) { return library.tagsOf (i); };
+    presetsPanel.getAllTags = [this] { return library.allTags(); };
+    presetsPanel.matches = [this] (int i, const String& text, const String& tag) { return library.matches (i, text, tag); };
+    picker.getPasteName = [this] { return clipboard ? clipboard->spec.title() + " (" + clipboard->spec.sourceName() + ")" : String(); };
+    picker.onPaste = [this] (CellPos c) { pasteBlock (c); };
     presetsPanel.onPluginPresets = [this] { toggleDrawer (pluginPresetsDrawer); };
     pluginPresetsPanel.onPick = [this] (const PluginPresets::Entry& entry, const String& plugin)
     {
@@ -189,6 +230,8 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
 
 AppView::~AppView()
 {
+    grid.removeMouseListener (&pinch);
+    gear.removeMouseListener (&pinch);
     engine.removeChangeListener (this);
     foot.onToggleTuner = nullptr;
     foot.isTunerOpen = nullptr;
@@ -221,6 +264,15 @@ void AppView::updateToolbar()
 
 void AppView::timerCallback()
 {
+    const int cmp = getCompareState ? getCompareState() : 0;
+    if (cmp != lastCompareState)
+    {
+        lastCompareState = cmp;
+        compareButton.setVisible (cmp > 0);
+        compareButton.setToggleState (cmp == 3, dontSendNotification);
+        compareButton.setButtonText (cmp == 3 ? "B SAVED" : (cmp == 2 ? "A EDITS" : "A/B"));
+    }
+
     if (message.isNotEmpty() && Time::getMillisecondCounter() > messageExpiry)
     {
         message = {};
@@ -259,7 +311,7 @@ void AppView::setStatus (const String& s, bool warn)
 void AppView::showCaptures (SlotProcessor* s)
 {
     auto* n = s != nullptr ? dynamic_cast<NativeBlock*> (s->getInner()) : nullptr;
-    if (n == nullptr)
+    if (n == nullptr || ! n->usesFile())
         return;
 
     captureTarget = s;
@@ -319,6 +371,14 @@ void AppView::showPicker (CellPos cell, SlotProcessor* current)
     picker.show (cell, current);
     picker.setVisible (true);
     picker.toFront (true);
+}
+
+void AppView::toggleStageView()
+{
+    const bool open = ! stage.isVisible();
+    stage.setVisible (open);
+    if (open)
+        stage.toFront (false);
 }
 
 void AppView::toggleTuner()
@@ -408,6 +468,7 @@ bool AppView::closeOverlays()
     if (confirmBox != nullptr && confirmBox->isVisible()) { confirmBox->setVisible (false); confirmBox.reset(); return true; }
 
     if (tuner.isVisible())  { toggleTuner(); any = true; }
+    if (stage.isVisible())  { toggleStageView(); any = true; }
     if (openDrawer >= 0)    { toggleDrawer (openDrawer); any = true; }
     if (picker.isVisible()) { picker.setVisible (false); any = true; }
     if (editor.isVisible()) { editor.onClose(); any = true; }
@@ -417,6 +478,30 @@ bool AppView::closeOverlays()
 }
 
 //==============================================================================
+void AppView::copyBlock (SlotProcessor* s)
+{
+    BlockClip c;
+    c.spec = s->getSpec();
+    c.state = s->getStateSnapshot();
+    c.inDb = s->getInputGainDb();
+    c.outDb = s->getOutputGainDb();
+    c.on = s->isEngaged();
+    clipboard = std::move (c);
+    showMessage ("Copied " + s->getSpec().title() + " - paste it from a block's menu or an empty slot, in any preset", 4000);
+}
+
+void AppView::pasteBlock (CellPos pos)
+{
+    if (! clipboard)
+        return;
+    const bool on = clipboard->on;
+    engine.placeModule (clipboard->spec, pos, [safe = SafePointer<AppView> (this), on] (SlotProcessor* p)
+    {
+        if (safe != nullptr && p != nullptr && safe->engine.contains (p))
+            safe->engine.setEngaged (p, on);
+    }, &clipboard->state, clipboard->inDb, clipboard->outDb);
+}
+
 void AppView::showBlockMenu (SlotProcessor* s)
 {
     auto pos = engine.positionOf (s);
@@ -448,6 +533,10 @@ void AppView::showBlockMenu (SlotProcessor* s)
     m.addSubMenu ("Stomp switch", stomp);
     m.addItem (4, "Plugin window", s->getInner() != nullptr && s->getInner()->hasEditor());
     m.addSeparator();
+    m.addItem (6, "Copy block");
+    if (clipboard)
+        m.addItem (7, "Paste " + clipboard->spec.title() + " here (replaces this block)");
+    m.addSeparator();
     m.addItem (5, "Remove");
 
     m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (Theme::menuItemHeight),
@@ -467,6 +556,8 @@ void AppView::showBlockMenu (SlotProcessor* s)
         else if (r == 2)  safe->openEditor (s);
         else if (r == 3)  safe->showPicker (p, s);
         else if (r == 4)  { if (safe->onOpenPluginWindow) safe->onOpenPluginWindow (s); }
+        else if (r == 6)  safe->copyBlock (s);
+        else if (r == 7)  safe->pasteBlock (p);
         else if (r == 5)
         {
             safe->confirm ("Remove " + s->getSpec().title() + "?",
@@ -598,6 +689,185 @@ void AppView::showMixBox (int path)
                                                           .translated (0, grid.getHeight() / 2).withSizeKeepingCentre (200, 40), nullptr);
 }
 
+namespace
+{
+    /** Global output EQ: the response curve and six knobs. Changes apply at once and are kept in the app settings. */
+    class OutputEqBox final : public Component, private Timer
+    {
+    public:
+        OutputEqBox()
+        {
+            auto knob = [this] (const String& name, double min, double max, double def, double step,
+                                std::function<double (const OutputEq::Settings&)> get, std::function<void (OutputEq::Settings&, double)> set,
+                                std::function<String (double)> text)
+            {
+                KnobComponent::Config c;
+                c.name = name;
+                c.min = min; c.max = max; c.defaultValue = def; c.interval = step;
+                c.get = [get] { return get (OutputEq::get().getSettings()); };
+                c.set = [this, set] (double v) { auto s = OutputEq::get().getSettings(); set (s, v); s.on = true; apply (s); };
+                c.commit = c.set;
+                c.textFor = std::move (text);
+                c.labelBelow = true;
+                c.valueBelow = true;
+                c.labelSize = 14.0f;
+                c.valueSize = 17.0f;
+                auto k = std::make_unique<KnobComponent> (c);
+                addAndMakeVisible (*k);
+                knobs.push_back (std::move (k));
+            };
+            auto db = [] (double v) { return std::abs (v) < 0.05 ? String ("0 dB") : (v > 0.0 ? "+" : "") + String (v, 1) + " dB"; };
+            auto hz = [] (double v) { return v >= 1000.0 ? String (v / 1000.0, 1) + " kHz" : String (roundToInt (v)) + " Hz"; };
+
+            knob ("LOW CUT", 0.0, 300.0, 0.0, 1.0, [] (auto& s) { return (double) s.lowCutHz; }, [] (auto& s, double v) { s.lowCutHz = v < 20.0 ? 0.0f : (float) v; },
+                  [hz] (double v) { return v < 20.0 ? String ("OFF") : hz (v); });
+            knob ("BASS", -12.0, 12.0, 0.0, 0.1, [] (auto& s) { return (double) s.bassDb; }, [] (auto& s, double v) { s.bassDb = (float) v; }, db);
+            knob ("MID", -12.0, 12.0, 0.0, 0.1, [] (auto& s) { return (double) s.midDb; }, [] (auto& s, double v) { s.midDb = (float) v; }, db);
+            knob ("MID FREQ", 200.0, 5000.0, 800.0, 10.0, [] (auto& s) { return (double) s.midHz; }, [] (auto& s, double v) { s.midHz = (float) v; }, hz);
+            knob ("TREBLE", -12.0, 12.0, 0.0, 0.1, [] (auto& s) { return (double) s.trebleDb; }, [] (auto& s, double v) { s.trebleDb = (float) v; }, db);
+            knob ("HIGH CUT", 2000.0, 20000.0, 20000.0, 100.0, [] (auto& s) { return (double) (s.highCutHz < 2000.0f ? 20000.0f : s.highCutHz); },
+                  [] (auto& s, double v) { s.highCutHz = v >= 19999.0 ? 0.0f : (float) v; }, [hz] (double v) { return v >= 19999.0 ? String ("OFF") : hz (v); });
+
+            onButton.setToggleState (OutputEq::get().getSettings().on, dontSendNotification);
+            onButton.onClick = [this] { auto s = OutputEq::get().getSettings(); s.on = onButton.getToggleState(); apply (s); };
+            resetButton.onClick = [this] { OutputEq::Settings s; apply (s); };
+            addAndMakeVisible (onButton);
+            addAndMakeVisible (resetButton);
+            setSize (760, 400);
+            startTimerHz (10);
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (20, 16);
+            auto top = r.removeFromTop (48);
+            resetButton.setBounds (top.removeFromRight (120).reduced (0, 2));
+            top.removeFromRight (10);
+            onButton.setBounds (top.removeFromRight (100).reduced (0, 2));
+            curveArea = r.removeFromTop (150).reduced (0, 10);
+            r.removeFromTop (6);
+            const int w = r.getWidth() / (int) knobs.size();
+            for (auto& k : knobs)
+                k->setBounds (r.removeFromLeft (w).reduced (4, 0));
+        }
+
+        void paint (Graphics& g) override
+        {
+            auto r = getLocalBounds().reduced (20, 16);
+            drawFittedLine (g, "OUTPUT EQ", r.removeFromTop (48).toFloat().withTrimmedRight (240.0f), Justification::centredLeft,
+                            Theme::font (22.0f, true).withExtraKerningFactor (0.08f), Theme::accentInk);
+            drawFittedLine (g, "For the room / PA: on every preset, not saved in them", curveArea.toFloat().translated (0.0f, -12.0f).withHeight (14.0f),
+                            Justification::centredLeft, Theme::font (13.0f), Theme::faint);
+
+            auto c = curveArea.toFloat();
+            g.setColour (Theme::sunken);
+            g.fillRoundedRectangle (c, 10.0f);
+            const auto s = OutputEq::get().getSettings();
+            auto xFor = [c] (double hz) { return c.getX() + (float) (std::log (hz / 20.0) / std::log (1000.0)) * c.getWidth(); };
+            auto yFor = [c] (float db) { return c.getCentreY() - jlimit (-15.0f, 15.0f, db) / 15.0f * (c.getHeight() * 0.5f - 6.0f); };
+            g.setColour (Theme::divider);
+            for (double f : { 100.0, 1000.0, 10000.0 })
+                g.drawVerticalLine (roundToInt (xFor (f)), c.getY() + 4.0f, c.getBottom() - 4.0f);
+            g.drawHorizontalLine (roundToInt (c.getCentreY()), c.getX() + 4.0f, c.getRight() - 4.0f);
+
+            Path p;
+            for (int i = 0; i <= 120; ++i)
+            {
+                const double hz = 20.0 * std::pow (1000.0, i / 120.0);
+                const Point<float> pt (xFor (hz), yFor (OutputEq::responseDb (s, hz)));
+                if (i == 0) p.startNewSubPath (pt); else p.lineTo (pt);
+            }
+            g.setColour (s.on ? Theme::accent : Theme::faint);
+            g.strokePath (p, PathStrokeType (3.0f, PathStrokeType::curved, PathStrokeType::rounded));
+            for (auto [f, t] : { std::pair<double, const char*> { 100.0, "100" }, { 1000.0, "1k" }, { 10000.0, "10k" } })
+                drawFittedLine (g, t, { xFor (f) + 4.0f, c.getBottom() - 20.0f, 40.0f, 16.0f }, Justification::centredLeft, Theme::font (12.0f, true), Theme::faint);
+        }
+
+    private:
+        void apply (const OutputEq::Settings& s)
+        {
+            OutputEq::get().setSettings (s);
+            AppSettings::get().setValue ("outputEq", OutputEq::toText (s));
+            onButton.setToggleState (s.on, dontSendNotification);
+            repaint();
+        }
+
+        void timerCallback() override
+        {
+            for (auto& k : knobs)
+                k->refresh();
+        }
+
+        std::vector<std::unique_ptr<KnobComponent>> knobs;
+        BarButton onButton { "ON", true }, resetButton { "RESET" };
+        Rectangle<int> curveArea;
+    };
+
+    /** Plays-and-measures button: MATCH LEVEL sets this preset's master level so it plays as loud as the target,
+        SET AS TARGET makes this preset's loudness the target for the others. */
+    class MatchButton final : public BarButton, private Timer
+    {
+    public:
+        MatchButton (ChainEngine& e, bool target) : BarButton (target ? "SET AS TARGET" : "MATCH LEVEL"), engine (e), setsTarget (target)
+        {
+            setFontSize (15.0f);
+            onClick = [this] { if (! isTimerRunning()) begin(); };
+        }
+
+        ~MatchButton() override
+        {
+            if (isTimerRunning())
+                LevelMatch::get().stop();
+        }
+
+    private:
+        void begin()
+        {
+            LevelMatch::get().start();
+            started = Time::getMillisecondCounter();
+            setButtonText ("PLAY NOW ...");
+            startTimerHz (5);
+        }
+
+        void timerCallback() override
+        {
+            const auto [played, db] = LevelMatch::get().read();
+            const double elapsed = (Time::getMillisecondCounter() - started) / 1000.0;
+            if (played < 6.0 && elapsed < 15.0)
+            {
+                setButtonText ("PLAY  " + String (jmax (0, (int) std::ceil (6.0 - played))) + " s");
+                return;
+            }
+
+            stopTimer();
+            LevelMatch::get().stop();
+            if (played < 3.0)
+            {
+                setButtonText ("PLAY MORE");
+                return;
+            }
+
+            if (setsTarget)
+            {
+                AppSettings::get().setValue ("levelTarget", (double) db);
+                setButtonText ("TARGET " + String (db, 1) + " dB");
+                return;
+            }
+
+            const float target = (float) (double) AppSettings::get().getValue ("levelTarget", -18.0);
+            const float diff = jlimit (-18.0f, 18.0f, target - db);
+            auto& master = engine.getMaster();
+            master.setGainDb (jlimit (-60.0f, 12.0f, master.getGainDb() + diff));
+            engine.markDirty();
+            setButtonText ((diff >= 0.0f ? "MATCHED +" : "MATCHED ") + String (diff, 1) + " dB");
+        }
+
+        ChainEngine& engine;
+        const bool setsTarget;
+        uint32 started = 0;
+    };
+}
+
 void AppView::showMasterBox()
 {
     auto box = std::make_unique<KnobBox>();
@@ -609,6 +879,17 @@ void AppView::showMasterBox()
     auto* m = mute.get();
     mute->onClick = [e, m] { e->getMaster().setMuted (m->getToggleState()); };
     box->addButton (std::move (mute));
+    box->addButton (std::make_unique<MatchButton> (engine, false));
+    box->addButton (std::make_unique<MatchButton> (engine, true));
+    auto eq = std::make_unique<BarButton> ("OUTPUT EQ", false);
+    eq->setFontSize (15.0f);
+    eq->onClick = [this]
+    {
+        CallOutBox::launchAsynchronously (std::make_unique<OutputEqBox>(), footer.getScreenBounds().withHeight (60).withSizeKeepingCentre (200, 40), nullptr);
+    };
+    if (OutputEq::get().getSettings().on)
+        eq->setTextColour (Theme::accentInk);
+    box->addButton (std::move (eq));
     box->start();
     CallOutBox::launchAsynchronously (std::move (box), footer.getScreenBounds().withHeight (60).withSizeKeepingCentre (200, 40), nullptr);
 }
@@ -726,6 +1007,7 @@ void AppView::resized()
     toolbarArea = { 16, HeaderBar::height + 12, getWidth() - 32, 48 };
     auto t = toolbarArea;
     viewToggle.setBounds (t.removeFromLeft (310));
+    compareButton.setBounds (t.getX() + 10, t.getY() + 2, 86, t.getHeight() - 4);
     pathTabs.setBounds (t.removeFromRight (310));
     addInput2.setBounds (toolbarArea.withTrimmedLeft (toolbarArea.getWidth() - 230));
 
@@ -737,6 +1019,7 @@ void AppView::resized()
     editor.setBounds (overlay);
     picker.setBounds (0, 0, getWidth(), getHeight() - FooterBar::height);
     tuner.setBounds (getLocalBounds());
+    stage.setBounds (getLocalBounds());
 
     backdrop.setBounds (0, 0, getWidth(), getHeight() - FooterBar::height);
     drawer.setBounds (overlay.reduced (16, 10));

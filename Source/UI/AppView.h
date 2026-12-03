@@ -11,17 +11,18 @@
 #include "UI/PluginPresetsPanel.h"
 #include "UI/CapturesPanel.h"
 #include "UI/TunerView.h"
+#include "UI/StageView.h"
 #include "UI/TransportBoxes.h"
 
 /** Everything the user sees, laid out on a 1200 x 800 design surface (MainComponent scales it uniformly):
 
         HEADER     menu  < BANK 03 · PRESET B / Petrucci Lead >          GATE / TRANSPOSE
-        TOOLBAR    [GRID | GEAR VIEW]        scene              [INPUT 1 | INPUT 2] or [+ ADD INPUT 2]
+        TOOLBAR    [GRID | GEAR | STAGE]        scene              [INPUT 1 | INPUT 2] or [+ ADD INPUT 2]
         CONTENT    grid (main row + parallel lane) or gear view
         FOOTER     [SCENES | STOMPS | PRESETS | LOOPER]  CLICK [=]  MASTER   PRESETS PLUGINS MIDI AUDIO  [ ]
                    six footswitches
 
-    Overlays: block editor, block picker, tuner, drawers. */
+    Overlays: block editor, block picker, tuner, stage view, drawers. */
 class AppView final : public Component,
                       private ChangeListener,
                       private Timer
@@ -50,6 +51,8 @@ public:
     bool closeOverlays();                           // returns true if something was open
     void toggleTuner();
     bool isTunerOpen() const                        { return tuner.isVisible(); }
+    void toggleStageView();
+    bool isStageViewOpen() const                    { return stage.isVisible(); }
     void openEditor (SlotProcessor*);
     void showPicker (CellPos, SlotProcessor* current);
     void setGearView (bool);
@@ -60,7 +63,10 @@ public:
     void confirm (const String& title, const String& message, const String& okText, bool danger, std::function<void()> onOk);
 
     std::function<void()> onMenu, onPrevPreset, onNextPreset, onFullscreen;
-    std::function<void (int)> onLoadPreset, onSavePresetAt, onDeletePreset;
+    std::function<void (int)> onLoadPreset, onSavePresetAt, onDeletePreset, onEditPresetTags;
+    /** A/B compare: 0 nothing to compare, 1 edits, 2 on A (edits), 3 on B (saved). */
+    std::function<int()> getCompareState;
+    std::function<void()> onCompare;
     std::function<void (SlotProcessor*)> onOpenPluginWindow;
     std::function<void (const PluginPresets::Entry&, const String& pluginName)> onImportPluginPreset;
 
@@ -70,6 +76,48 @@ public:
 
 private:
     enum DrawerIndex { presetsDrawer = 0, pluginsDrawer, midiDrawer, audioDrawer, paramsDrawer, pluginPresetsDrawer, capturesDrawer };
+
+    /** Two fingers on the blocks: spread = gear view, pinch = grid. */
+    struct Pinch final : public MouseListener
+    {
+        std::function<void (bool spread)> onPinch;
+        std::map<int, Point<float>> touches;
+        float startDistance = 0.0f;
+        bool fired = false;
+
+        float distance() const
+        {
+            return touches.size() < 2 ? 0.0f : touches.begin()->second.getDistanceFrom (std::next (touches.begin())->second);
+        }
+        void mouseDown (const MouseEvent& e) override
+        {
+            touches[e.source.getIndex()] = e.getScreenPosition().toFloat();
+            if (touches.size() == 2)
+            {
+                startDistance = distance();
+                fired = false;
+            }
+        }
+        void mouseDrag (const MouseEvent& e) override
+        {
+            touches[e.source.getIndex()] = e.getScreenPosition().toFloat();
+            if (touches.size() != 2 || fired || startDistance < 40.0f)
+                return;
+            const float ratio = distance() / startDistance;
+            if (ratio > 1.35f || ratio < 0.74f)
+            {
+                fired = true;
+                if (onPinch) onPinch (ratio > 1.0f);
+            }
+        }
+        void mouseUp (const MouseEvent& e) override
+        {
+            touches.erase (e.source.getIndex());
+            if (touches.size() < 2)
+                startDistance = 0.0f;
+        }
+    };
+    Pinch pinch;
 
     struct Backdrop final : public Component
     {
@@ -91,6 +139,12 @@ private:
     void saveLoop();
     void toggleRecording();
     void updateToolbar();
+    void copyBlock (SlotProcessor*);
+    void pasteBlock (CellPos);
+
+    /** A copied block: plugin, model, settings - pasted into any preset. */
+    struct BlockClip { ModuleSpec spec; MemoryBlock state; float inDb = 0.0f, outDb = 0.0f; bool on = true; };
+    std::optional<BlockClip> clipboard;
     int currentPath() const                         { return pathTabs.isVisible() ? pathTabs.getSelected() : 0; }
     Rectangle<int> contentArea() const;
 
@@ -100,9 +154,11 @@ private:
     PresetLibrary& library;
 
     HeaderBar header;
-    SegmentedControl viewToggle { { "GRID", "GEAR VIEW" } };
+    SegmentedControl viewToggle { { "GRID", "GEAR", "STAGE" } };
     SegmentedControl pathTabs { { "INPUT 1", "INPUT 2" } };
     BarButton addInput2 { "ADD INPUT 2" };
+    BarButton compareButton { "A/B", true, Theme::warn };
+    int lastCompareState = -1;
     GridView grid;
     GearView gear;
     FooterBar footer;
@@ -110,6 +166,7 @@ private:
     BlockEditor editor;
     BlockPicker picker;
     TunerView tuner;
+    StageView stage;
     Backdrop backdrop;
     DrawerFrame drawer;
     PresetsPanel presetsPanel;

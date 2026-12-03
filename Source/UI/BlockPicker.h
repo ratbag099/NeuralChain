@@ -19,6 +19,9 @@ public:
     std::function<void()> onClose;
     /** A built-in block (NAM / IR) was placed: it needs a file. */
     std::function<void (SlotProcessor*)> onNativePlaced;
+    /** Copied block (name for the button, "" = none) and pasting it into the cell. */
+    std::function<String()> getPasteName;
+    std::function<void (CellPos)> onPaste;
 
     void resized() override;
     void paint (Graphics&) override;
@@ -44,6 +47,7 @@ private:
     TextEditor search;
     BarButton closeButton { {} };
     BarButton rigButton { "+ MATCHING CAB & EQ", true, Theme::warn };
+    BarButton pasteButton { "PASTE" };
     OwnedArray<CategoryButton> categoryButtons;
     OwnedArray<Card> cards;
     Viewport cardView;

@@ -635,9 +635,20 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
         return;
     }
 
+    // an instance started early (parallel loading) is not needed if a spare / reused one serves this item
+    auto dropPrefetch = [this, &item]
+    {
+        if (auto it = prefetches.find (item.id); it != prefetches.end())
+        {
+            it->second->cancelled = true;
+            prefetches.erase (it);
+        }
+    };
+
     // 1) an instance picked for this item when the preset load started
     if (item.reuse && item.reuse->proc != nullptr)
     {
+        dropPrefetch();
         place (finishReuse (*item.reuse));
         return;
     }
@@ -648,6 +659,7 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
         {
             Block b = *it;
             spares.erase (it);
+            dropPrefetch();
             place (finishReuse (b));
             return;
         }
@@ -691,8 +703,7 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
     WeakReference<ChainEngine> weakThis (this);
     const auto t0 = Time::getMillisecondCounterHiRes();
 
-    formatManager.createPluginInstanceAsync (item.spec.plugin, sr, bs,
-        [weakThis, gen, item, adopt, t0, place = std::move (place)]
+    auto created = [weakThis, gen, item, adopt, t0, place = std::move (place)]
         (std::unique_ptr<AudioPluginInstance> instance, const String& err) mutable
     {
         auto* self = weakThis.get();
@@ -742,7 +753,29 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
         }
 
         place (adopt (std::move (proc)));
-    });
+    };
+
+    // parallel loading: the instance may already be loading (or loaded) for this item
+    if (auto it = prefetches.find (item.id); it != prefetches.end())
+    {
+        auto pf = it->second;
+        prefetches.erase (it);
+        auto shared = std::make_shared<decltype (created)> (std::move (created));
+        if (pf->done)
+        {
+            auto instance = std::move (pf->instance);
+            const auto err = pf->error;
+            MessageManager::callAsync ([shared, inst = std::make_shared<std::unique_ptr<AudioPluginInstance>> (std::move (instance)), err]
+                                       { (*shared) (std::move (*inst), err); });
+        }
+        else
+        {
+            pf->waiter = [shared] (std::unique_ptr<AudioPluginInstance> instance, const String& err) { (*shared) (std::move (instance), err); };
+        }
+        return;
+    }
+
+    formatManager.createPluginInstanceAsync (item.spec.plugin, sr, bs, std::move (created));
 }
 
 int ChainEngine::spareCap() const
@@ -826,7 +859,8 @@ void ChainEngine::placeBlock (Block b)
     structureChanged();
 }
 
-void ChainEngine::placeModule (const ModuleSpec& spec, CellPos pos, std::function<void (SlotProcessor*)> then)
+void ChainEngine::placeModule (const ModuleSpec& spec, CellPos pos, std::function<void (SlotProcessor*)> then,
+                               const MemoryBlock* state, float inDb, float outDb)
 {
     const auto error = canPlace (spec, pos);
     if (error.isNotEmpty())
@@ -852,6 +886,10 @@ void ChainEngine::placeModule (const ModuleSpec& spec, CellPos pos, std::functio
     item.pos = pos;
     item.id = nextId++;
     item.guest = joinsGroup (spec, pos);   // next to a block of the same plugin: no instance to load
+    if (state != nullptr)
+        item.state = *state;
+    item.inDb = inDb;
+    item.outDb = outDb;
 
     const int gen = generation;
     createModule (item, [this, gen, inheritStomp, then] (Block placed)
@@ -1163,9 +1201,102 @@ String ChainEngine::moveModule (SlotProcessor* p, CellPos to)
     return {};
 }
 
+std::vector<SlotProcessor*> ChainEngine::rigOf (const SlotProcessor* p) const
+{
+    std::vector<SlotProcessor*> out;
+    auto* b = find (p);
+    if (b == nullptr || ! ModuleTypes::isCore (p->getSpec().role))
+        return out;
+
+    std::vector<const Block*> members;
+    for (auto& o : blocks)
+        if (o.pos.path == b->pos.path && o.pos.row == b->pos.row && ModuleTypes::isCore (o.proc->getSpec().role)
+            && o.proc->getSpec().plugin.fileOrIdentifier == p->getSpec().plugin.fileOrIdentifier)
+            members.push_back (&o);
+
+    // a rig has an amp
+    if (std::none_of (members.begin(), members.end(), [] (auto* m) { return m->proc->getSpec().role == ModuleRole::amp; }) || members.size() < 2)
+        return out;
+
+    std::sort (members.begin(), members.end(), [] (auto* x, auto* y) { return x->pos.col < y->pos.col; });
+    for (auto* m : members)
+        out.push_back (m->proc);
+    return out;
+}
+
+String ChainEngine::moveRig (SlotProcessor* grabbed, CellPos to)
+{
+    auto rig = rigOf (grabbed);
+    auto* g = find (grabbed);
+    if (rig.size() < 2 || g == nullptr)
+        return moveModule (grabbed, to);
+    if (g->pos == to || ! isPathEnabled (to.path))
+        return {};
+
+    const CellPos from = g->pos;
+    const int delta = to.col - from.col;
+
+    std::map<Block*, CellPos> target;   // where every block that moves ends up
+    std::vector<CellPos> freed;
+    for (auto* p : rig)
+    {
+        auto* b = find (p);
+        const CellPos np { to.path, to.row, b->pos.col + delta };
+        if (np.col < 0 || np.col >= numCols)
+            return "The amp, cab and EQ are grouped - there is no room for all three there";
+        target[b] = np;
+        freed.push_back (b->pos);
+    }
+
+    // blocks in the way take the cells the rig leaves (in order)
+    std::vector<Block*> displaced;
+    for (auto& [b, np] : target)
+        if (auto* o = const_cast<Block*> (blockAt (np)); o != nullptr && target.count (o) == 0)
+            displaced.push_back (o);
+    std::sort (displaced.begin(), displaced.end(), [] (auto* x, auto* y) { return x->pos.col < y->pos.col; });
+
+    std::vector<CellPos> open;
+    for (auto& f : freed)
+        if (std::none_of (target.begin(), target.end(), [&f] (auto& t) { return t.second == f; }))
+            open.push_back (f);
+    std::sort (open.begin(), open.end(), [] (auto& x, auto& y) { return x.col < y.col; });
+    if (displaced.size() > open.size())
+        return "No room to move the grouped amp, cab and EQ there";
+    for (size_t i = 0; i < displaced.size(); ++i)
+        target[displaced[i]] = open[i];
+
+    // check the rows as they would be
+    auto rowAfter = [&] (int path, int row)
+    {
+        std::vector<std::pair<const ModuleSpec*, int>> r;
+        for (auto& b : blocks)
+        {
+            auto it = target.find (&b);
+            const CellPos pos = it != target.end() ? it->second : b.pos;
+            if (pos.path == path && pos.row == row)
+                r.push_back ({ &b.proc->getSpec(), pos.col });
+        }
+        return validateRow (r);
+    };
+
+    auto error = rowAfter (to.path, to.row);
+    if (error.isEmpty() && (from.path != to.path || from.row != to.row))
+        error = rowAfter (from.path, from.row);
+    if (error.isNotEmpty())
+        return error;
+
+    for (auto& [b, np] : target)
+        b->pos = np;
+
+    markDirty();
+    structureChanged();
+    return {};
+}
+
 void ChainEngine::clearChain()
 {
     ++generation;
+    cancelPrefetches();
     pendingLoads = 0;
     reclaimPending();
     loadingPreset = false;
@@ -1345,7 +1476,7 @@ void ChainEngine::setEngaged (SlotProcessor* p, bool on)
     if (id < 0)
         return;
 
-    p->setEngaged (on);
+    p->setEngaged (on, true);
 
     if (editScope == EditScope::thisScene)
         scenes[(size_t) currentScene].engaged[id] = on;
@@ -1367,7 +1498,7 @@ int ChainEngine::countSceneValues (const SlotProcessor* p) const
     return n;
 }
 
-void ChainEngine::applyScene (int index)
+void ChainEngine::applyScene (int index, bool ringOut)
 {
     auto& scene = scenes[(size_t) index];
 
@@ -1375,7 +1506,7 @@ void ChainEngine::applyScene (int index)
     {
         auto it = scene.engaged.find (b.id);
         if (it != scene.engaged.end() && it->second != b.proc->isEngaged())
-            b.proc->setEngaged (it->second);
+            b.proc->setEngaged (it->second, ringOut);
     }
 
     // per block: channel / cab first (they decide which knobs exist), then all values in one go
@@ -1417,7 +1548,7 @@ void ChainEngine::selectScene (int index)
 {
     index = jlimit (0, numScenes - 1, index);
     currentScene = index;
-    applyScene (index);
+    applyScene (index, true);
     sendChangeMessage();
 }
 
@@ -1592,6 +1723,7 @@ std::unique_ptr<XmlElement> ChainEngine::createXml() const
     xml->setAttribute ("scene", currentScene);
     xml->setAttribute ("editScope", editScope == EditScope::thisScene ? "scene" : "all");
     xml->setAttribute ("rigLinked", rigLinked);
+    xml->setAttribute ("rigGrouped", rigGrouped);
 
     for (int p = 0; p < numPaths; ++p)
     {
@@ -1683,6 +1815,7 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
     path2Enabled = xml.getBoolAttribute ("path2", false);
     editScope = xml.getStringAttribute ("editScope", "scene") == "all" ? EditScope::allScenes : EditScope::thisScene;
     rigLinked = xml.getBoolAttribute ("rigLinked", true);
+    rigGrouped = xml.getBoolAttribute ("rigGrouped", false);
 
     // metronome: this preset's own settings, or back to the global ones (older presets also stored a "bpm", which is
     // ignored now: the tempo is global)
@@ -2021,8 +2154,77 @@ void ChainEngine::startLoad (std::shared_ptr<std::vector<LoadItem>> items)
     sendChangeMessage();
 
     // One after another: VST3 plugins must be created on the message thread, so creating them "in parallel" would
-    // not be faster. What makes a preset change fast is reuse - see assignReuse.
+    // not be faster. What makes a preset change fast is reuse - see assignReuse. In separate-process mode each
+    // instance loads in its own helper process: those start together (startPrefetches).
+    if (parallelLoading)
+        startPrefetches (*items);
     loadNext (items, 0, generation);
+}
+
+void ChainEngine::startPrefetches (const std::vector<LoadItem>& items)
+{
+    cancelPrefetches();
+
+    double sr = 48000.0;
+    int bs = 512;
+    if (auto* dev = deviceManager.getCurrentAudioDevice())
+    {
+        sr = dev->getCurrentSampleRate();
+        bs = dev->getCurrentBufferSizeSamples();
+    }
+
+    // the items createModule will need a new instance for (no reuse, no guest, no spare left of that plugin)
+    std::map<String, int> sparesLeft;
+    for (auto& b : spares)
+        if (b.proc->hasOwnInstance())
+            ++sparesLeft[pluginKey (b.proc->getSpec())];
+
+    int started = 0;
+    for (auto& item : items)
+    {
+        if (item.guest || (item.reuse && item.reuse->proc != nullptr) || item.spec.isNative())
+            continue;
+        if (File::isAbsolutePath (item.spec.plugin.fileOrIdentifier) && ! File (item.spec.plugin.fileOrIdentifier).exists())
+            continue;
+        if (auto& left = sparesLeft[pluginKey (item.spec)]; left > 0)
+        {
+            --left;
+            continue;
+        }
+
+        auto pf = std::make_shared<Prefetch>();
+        prefetches[item.id] = pf;
+        ++started;
+        formatManager.createPluginInstanceAsync (item.spec.plugin, sr, bs, [pf] (std::unique_ptr<AudioPluginInstance> instance, const String& err)
+        {
+            if (pf->cancelled)
+                return;     // not needed any more: the instance (and its helper process) goes away
+            if (pf->waiter)
+            {
+                auto w = std::move (pf->waiter);
+                pf->waiter = nullptr;
+                w (std::move (instance), err);
+                return;
+            }
+            pf->instance = std::move (instance);
+            pf->error = err;
+            pf->done = true;
+        });
+    }
+
+    if (started > 1)
+        Logger::writeToLog ("Loading " + String (started) + " plugin instances at the same time (separate processes)");
+}
+
+void ChainEngine::cancelPrefetches()
+{
+    for (auto& [id, pf] : prefetches)
+    {
+        pf->cancelled = true;
+        pf->waiter = nullptr;
+        pf->instance.reset();
+    }
+    prefetches.clear();
 }
 
 void ChainEngine::finishLoad()

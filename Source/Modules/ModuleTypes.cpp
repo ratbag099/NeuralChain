@@ -111,6 +111,8 @@ namespace ModuleTypes
         if (type == "tremolo")     return Colour (0xffd2b05a);
         if (type == "delay")       return Colour (0xff2ec4b6);
         if (type == "reverb")      return Colour (0xff7a90b8);
+        if (type == "volume")      return Colour (0xff9aa3b0);
+        if (type == "utility")     return Colour (0xff7fb8a4);
         return Colour (0xff8f96a3);
     }
 

@@ -51,6 +51,15 @@ private:
     void paintTile (Graphics&, SlotProcessor*, Rectangle<float>, float alpha);
     static Rectangle<float> ledArea (Rectangle<float> tile);
 
+    /** Amp / cab / EQ group: the clasp on top of the group (tap = group / ungroup), and the dragged set. */
+    std::optional<Rectangle<float>> claspArea() const;
+    std::vector<SlotProcessor*> rigInRow() const;
+    bool isDragged (SlotProcessor* s) const        { return dragging && std::find (dragGroup.begin(), dragGroup.end(), s) != dragGroup.end(); }
+    Point<float> dragDelta() const;
+    std::vector<SlotProcessor*> dragGroup;
+    bool pressedClasp = false;
+    int activeSource = 0;
+
     /** The rope between blocks that share one plugin instance: from a block's bottom-right corner to the next block's
         bottom-left corner, hanging 16 px deep whatever its length. A small rope simulation (verlet): dragging a block
         stretches its ropes, past a limit they snap (the halves fall and fade) and the neighbours tie up; dropped next to
@@ -85,6 +94,8 @@ private:
     SlotProcessor* pressed = nullptr;
     std::optional<std::pair<int, int>> pressedCell;
     bool dragging = false, longPressFired = false, pressedLed = false, wasLoading = false;
+    bool boxShown = false;
+    uint32 loadingSinceMs = 0;
     Point<float> dragPos, dragOffset;
     uint32 downTime = 0;
     std::map<SlotProcessor*, bool> lastLeds;

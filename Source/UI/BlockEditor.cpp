@@ -24,7 +24,7 @@ BlockEditor::BlockEditor (ChainEngine& e) : engine (e)
     {
         if (slot == nullptr)
             return;
-        if (slot->getSpec().isNative()) { if (onChooseFile) onChooseFile (slot); }
+        if (slot->getSpec().isNativeFile()) { if (onChooseFile) onChooseFile (slot); }
         else if (onPluginWindow)        onPluginWindow (slot);
     };
     allButton.onClick = [this] { if (slot != nullptr && onAllParameters) onAllParameters (slot); };
@@ -152,13 +152,19 @@ void BlockEditor::rebuild()
     channels.setVisible (hasChannels);
     linkButton.setVisible (ModuleTypes::isCore (spec.role) && ! spec.isNative());
     linkButton.setToggleState (engine.isRigLinked(), dontSendNotification);
-    if (slot->getSpec().isNative())
+    if (slot->getSpec().isNative() && ! slot->getSpec().isNativeFile())
     {
+        windowButton.setVisible (false);
+    }
+    else if (slot->getSpec().isNative())
+    {
+        windowButton.setVisible (true);
         windowButton.setButtonText (slot->getSpec().role == ModuleRole::cab ? "CHOOSE IR" : "CHOOSE CAPTURE");
         windowButton.setEnabled (true);
     }
     else
     {
+        windowButton.setVisible (true);
         windowButton.setButtonText ("PLUGIN WINDOW");
         windowButton.setEnabled (slot->getInner() != nullptr && slot->getInner()->hasEditor());
     }

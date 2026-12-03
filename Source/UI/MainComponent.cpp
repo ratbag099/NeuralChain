@@ -1,4 +1,5 @@
 #include "UI/MainComponent.h"
+#include "Audio/OutputEq.h"
 #include "Native/NativeBlocks.h"
 #include "Audio/Tempo.h"
 #include "Online/Tone3000.h"
@@ -22,7 +23,8 @@ MainComponent::MainComponent (bool isPlugin)
         formatManager.addFormat (new RemoteFormat (std::make_unique<VST3PluginFormat>()));
     else
         formatManager.addFormat (new VST3PluginFormat());
-    formatManager.addFormat (new NativeFormat());   // built-in NAM and IR blocks
+    formatManager.addFormat (new NativeFormat());   // built-in NAM, IR, volume and utility blocks
+    engine.setParallelLoading (outOfProcess);
     scanner.loadCache();
     rebuildCatalog();
 
@@ -58,6 +60,7 @@ MainComponent::MainComponent (bool isPlugin)
     engine.setSpillover ((bool) AppSettings::get().getValue ("spillover", true));
     engine.setAutoArrange ((bool) AppSettings::get().getValue ("autoArrange", true));
     Metronome::get().loadFromSettings();
+    OutputEq::get().setSettings (OutputEq::fromText (AppSettings::get().getValue ("outputEq", "").toString()));
     Looper::get().setLockedToTempo ((bool) AppSettings::get().getValue ("loopLock", false));
 
     // --- view
@@ -70,6 +73,9 @@ MainComponent::MainComponent (bool isPlugin)
     view->onLoadPreset = [this] (int i) { loadPreset (i); };
     view->onSavePresetAt = [this] (int i) { savePresetAt (i); };
     view->onDeletePreset = [this] (int i) { deletePreset (i); };
+    view->onEditPresetTags = [this] (int i) { editTags (i); };
+    view->getCompareState = [this] { return compareState(); };
+    view->onCompare = [this] { toggleCompare(); };
     view->onImportPluginPreset = [this] (const PluginPresets::Entry& e, const String& plugin) { importPluginPreset (e, plugin); };
     view->onFullscreen = [this] { toggleFullscreen(); };
     view->onOpenPluginWindow = [this] (SlotProcessor* s) { togglePluginWindow (s); };
@@ -216,6 +222,7 @@ bool MainComponent::keyPressed (const KeyPress& key)
     }
     if (! cmd && c >= '1' && c <= '6')                    { foot->switchDown (c - '1', false); foot->switchUp (c - '1', false); return true; }
     if (! cmd && (c == 't' || c == 'T'))                  { view->toggleTuner(); return true; }
+    if (! cmd && (c == 's' || c == 'S'))                  { view->toggleStageView(); return true; }
     if (key == KeyPress::leftKey)                         { stepPreset (-1); return true; }
     if (key == KeyPress::rightKey)                        { stepPreset (1); return true; }
     if (cmd && key.getKeyCode() == 'S')                   { savePreset(); return true; }
@@ -332,6 +339,83 @@ void MainComponent::restorePluginState (const XmlElement& state)
 //==============================================================================
 // Presets
 
+int MainComponent::compareState() const
+{
+    if (abStored != nullptr)
+        return abOnSaved ? 3 : 2;
+    return engine.isDirty() && ! engine.isLoading() && library.exists (currentPreset) ? 1 : 0;
+}
+
+void MainComponent::toggleCompare()
+{
+    if (engine.isLoading())
+    {
+        view->showMessage ("The preset is still loading - try again in a moment.", 3000);
+        return;
+    }
+
+    if (abStored == nullptr)
+    {
+        if (! engine.isDirty() || ! library.exists (currentPreset))
+        {
+            view->showMessage ("A/B compares your edits with the saved preset - there are no unsaved edits.", 4000);
+            return;
+        }
+
+        abStored = engine.createXml();
+        String name;
+        const auto error = library.load (engine, currentPreset, name);
+        if (error.isNotEmpty())
+        {
+            engine.markDirtyAfterLoad();
+            engine.loadFromXml (*abStored);
+            abStored.reset();
+            view->showMessage (error, 6000);
+            return;
+        }
+        abOnSaved = true;
+        view->showMessage ("B: the saved preset. Tap A/B again for your edits.", 3000);
+    }
+    else
+    {
+        auto current = engine.createXml();
+        const bool toEdits = abOnSaved;
+        if (toEdits)
+            engine.markDirtyAfterLoad();
+        engine.loadFromXml (*abStored);
+        abStored = std::move (current);
+        abOnSaved = ! abOnSaved;
+        view->showMessage (toEdits ? "A: your edits" : "B: the saved preset", 2000);
+    }
+    updateHeader();
+}
+
+void MainComponent::editTags (int index)
+{
+    if (! library.exists (index))
+    {
+        view->showMessage ("Save a preset in this slot first - tags belong to a preset.", 4000);
+        return;
+    }
+
+    const auto used = library.allTags();
+    auto* w = new AlertWindow ("Tags of " + library.nameOf (index),
+                               "Separate tags with commas, e.g. lead, clean, high gain"
+                                   + (used.isEmpty() ? String() : "\nUsed so far: " + used.joinIntoString (", ")),
+                               MessageBoxIconType::NoIcon);
+    w->addTextEditor ("tags", library.tagsOf (index).joinIntoString (", "));
+    w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
+    w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
+    w->enterModalState (true, ModalCallbackFunction::create ([safe = SafePointer<MainComponent> (this), w, index] (int ok)
+    {
+        if (safe == nullptr || ok != 1)
+            return;
+        if (! safe->library.setTags (index, PresetLibrary::parseTags (w->getTextEditorContents ("tags"))))
+            safe->view->showMessage ("The tags could not be saved.", 4000);
+        safe->view->refreshPresets();
+    }), true);
+}
+
 void MainComponent::rememberCurrent()
 {
     AppSettings::get().setValue ("currentPreset", currentPreset);
@@ -346,6 +430,15 @@ void MainComponent::updateHeader()
 void MainComponent::loadPreset (int index)
 {
     index = jlimit (0, PresetLibrary::numPresets - 1, index);
+
+    // A/B: while the saved version (B) is playing, the edits (A) wait off the engine - keep them like any edits
+    if (abStored != nullptr)
+    {
+        if (abOnSaved && ! engine.isDirty() && (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true))
+            library.saveXml (*abStored, currentPreset, currentName);
+        abStored.reset();
+        abOnSaved = false;
+    }
 
     // unsaved edits are kept with the preset they belong to (like a hardware unit set to auto-save)
     if (engine.isDirty() && ! engine.isLoading() && (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true))
@@ -436,8 +529,14 @@ void MainComponent::savePresetAt (int index)
         return;
     }
 
+    const auto tags = library.tagsOf (currentPreset);
+    const bool toOtherSlot = index != currentPreset;
     if (library.save (engine, index, currentName))
     {
+        if (toOtherSlot)
+            library.setTags (index, tags);
+        abStored.reset();
+        abOnSaved = false;
         currentPreset = index;
         engine.clearDirty();
         rememberCurrent();
@@ -638,6 +737,8 @@ void MainComponent::showMenu()
     m.addItem (3, "Save to another slot ...  (PRESETS)");
     m.addItem (4, "New empty preset");
     m.addItem (5, "Revert to saved", library.exists (currentPreset) && engine.isDirty());
+    m.addItem (20, abStored != nullptr ? String (abOnSaved ? "A/B: back to your edits (A)" : "A/B: the saved preset (B)")
+                                       : String ("A/B: compare edits with the saved preset"), compareState() > 0);
     m.addSeparator();
     m.addItem (14, "Build from a plugin preset ...");
     m.addItem (6, "Import .nchain file ...");
@@ -645,6 +746,7 @@ void MainComponent::showMenu()
     m.addSeparator();
     m.addItem (8, "Remove INPUT 2 path", engine.isPathEnabled (1));
     m.addItem (9, "Tuner  (T)");
+    m.addItem (19, "Stage view  (S)");
     m.addItem (10, String (Metronome::get().isRunning() ? "Stop" : "Start") + " metronome  ("
                    + String (Tempo::get().getBpm(), Tempo::get().getBpm() == std::round (Tempo::get().getBpm()) ? 0 : 1) + " BPM)");
     m.addItem (15, "Metronome settings ...");
@@ -671,11 +773,13 @@ void MainComponent::showMenu()
             case 2:  safe->renamePreset(); break;
             case 3:  safe->view->toggleDrawer (0); break;
             case 4:  safe->newPreset(); break;
-            case 5:  safe->engine.clearDirty(); safe->loadPreset (safe->currentPreset); break;
+            case 5:  safe->abStored.reset(); safe->abOnSaved = false; safe->engine.clearDirty(); safe->loadPreset (safe->currentPreset); break;
             case 6:  safe->importChain(); break;
             case 7:  safe->exportChain(); break;
             case 8:  safe->engine.setPath2Enabled (false); break;
             case 9:  safe->view->toggleTuner(); break;
+            case 19: safe->view->toggleStageView(); break;
+            case 20: safe->toggleCompare(); break;
             case 10: Metronome::get().toggle(); break;
             case 11: AppSettings::get().setValue ("autoSaveOnSwitch", ! autoSave); break;
             case 12: safe->toggleFullscreen(); break;

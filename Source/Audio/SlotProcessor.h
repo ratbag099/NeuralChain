@@ -58,7 +58,8 @@ public:
 
     /** Scene / stomp on-off. Fast path: pedals with a host "Active" parameter switch inside the plugin (trails
         ring out naturally); everything else is bypassed in the host with a short crossfade (no state reload). */
-    void setEngaged (bool);
+    /** ringOut: a delay / reverb switched off keeps its tail (spillover) - scene changes and switches, not loads. */
+    void setEngaged (bool on, bool ringOut = false);
     bool isEngaged() const;
     void beginGesture (const ModuleControls::Control&);
     void endGesture (const ModuleControls::Control&);
@@ -111,6 +112,9 @@ public:
     //==============================================================================
     // Gains, bypass and metering
     void setBypassed (bool b)       { bypassed = b; }
+    /** Spillover for scenes: a delay / reverb switched off keeps ringing (silence in, its tail over the dry signal). */
+    static inline std::atomic<bool> tailSpillEnabled { true };
+    bool isTailing() const          { return tailing.load(); }
     bool isBypassed() const         { return bypassed.load(); }
     void setInputGainDb (float db)  { inGainDb = db; }
     void setOutputGainDb (float db) { outGainDb = db; }
@@ -177,6 +181,9 @@ private:
     std::array<std::atomic<float>, 2> outPeaks {};
     float lastIn = 1.0f, lastOut = 1.0f;
     float bypassMix = 0.0f;           // 0 = processed, 1 = dry (crossfaded per block)
+    std::atomic<bool> tailing { false };
+    std::atomic<int64> tailSamples { 0 };
+    void runInner (AudioBuffer<float>&, MidiBuffer&);
     AudioBuffer<float> dry;
 
     AudioBuffer<float> scratch;

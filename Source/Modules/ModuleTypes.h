@@ -44,6 +44,8 @@ struct ModuleSpec
 
     /** Built-in blocks (NAM capture, IR cab) run in NeuralChain itself, not in a plugin. */
     bool isNative() const                    { return plugin.pluginFormatName == "NeuralChain"; }
+    /** A built-in block that plays a file (NAM capture, IR) - it has a file browser instead of a plugin window. */
+    bool isNativeFile() const                { return isNative() && (plugin.fileOrIdentifier == "native:nam" || plugin.fileOrIdentifier == "native:ir"); }
 
     /** A pedal that is a whole section of its own (Petrucci X volume pedal, an octaver / pitch section such as in
         Gojira X): switched with the section, no pedal node inside it. */

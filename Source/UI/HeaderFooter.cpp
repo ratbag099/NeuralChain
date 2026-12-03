@@ -151,6 +151,15 @@ void HeaderBar::paint (Graphics& g)
 
 void HeaderBar::mouseUp (const MouseEvent& e)
 {
+    // swipe across the preset name: next (to the left) / previous (to the right) preset
+    const int dx = e.getDistanceFromDragStartX(), dy = e.getDistanceFromDragStartY();
+    if (nameArea.contains (e.getMouseDownPosition()) && std::abs (dx) > 90 && std::abs (dx) > 2 * std::abs (dy))
+    {
+        if (dx < 0) { if (onNext) onNext(); }
+        else        { if (onPrevious) onPrevious(); }
+        return;
+    }
+
     if (e.mouseWasClicked() && nameArea.contains (e.getPosition()) && onPresetName)
         onPresetName();
 }

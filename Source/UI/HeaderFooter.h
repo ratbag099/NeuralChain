@@ -17,6 +17,8 @@ public:
     ~HeaderBar() override;
 
     void setPreset (const String& location, const String& name, bool edited);
+    const String& getLocation() const noexcept      { return location; }
+    const String& getName() const noexcept          { return name; }
     /** Re-reads gate / transpose from the engine (after a preset was loaded). */
     void syncFromEngine();
 
@@ -61,6 +63,9 @@ class FooterBar final : public Component,
                         private Timer
 {
 public:
+    /** Output peak (linear, with release) and audio CPU load (0..1) as the footer shows them. */
+    float getShownLevel() const noexcept    { return jmax (meter[0], meter[1]); }
+    float getShownCpu() const noexcept      { return cpu; }
     static constexpr int height = 196;
     enum Drawer { presets = 0, plugins, midi, audio, numDrawers };
 

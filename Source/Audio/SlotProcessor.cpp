@@ -503,8 +503,20 @@ std::optional<ModuleControls::Control> SlotProcessor::findControl (const String&
     return c;
 }
 
-void SlotProcessor::setEngaged (bool on)
+void SlotProcessor::setEngaged (bool on, bool ringOut)
 {
+    // spillover: a delay / reverb with its own instance keeps running with silence in, so its tail rings out over the
+    // dry signal (scene changes, footswitches); it stops once the tail is over
+    const bool ringing = spec.effectType == "delay" || spec.effectType == "reverb";
+    if (! on && ringOut && ringing && ! isShared() && inner != nullptr && tailSpillEnabled.load() && isEngaged())
+    {
+        tailSamples = 0;
+        tailing = true;
+        setBypassed (true);
+        return;
+    }
+    tailing = false;
+
     if (isShared())
     {
         // one plugin for several blocks: on/off always switches inside it (a host bypass would bypass the group)
@@ -778,7 +790,22 @@ void SlotProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
 
     const float target = (inner == nullptr || bypassed.load() || asleep) ? 1.0f : 0.0f;
 
-    if (inner != nullptr && ! (bypassMix >= 1.0f && target >= 1.0f))
+    if (tailing.load() && inner != nullptr)
+    {
+        // switched off with spillover: the dry signal passes, the plugin hears silence and its tail is added
+        dry.setSize (buffer.getNumChannels(), n, false, false, true);
+        for (int c = 0; c < buffer.getNumChannels(); ++c)
+            dry.copyFrom (c, 0, buffer, c, 0, n);
+        buffer.clear();
+        runInner (buffer, midi);
+        for (int c = 0; c < buffer.getNumChannels(); ++c)
+            buffer.addFrom (c, 0, dry, c, 0, n);
+        bypassMix = 1.0f;
+
+        if (tailSamples.fetch_add (n) + n >= (int64) (tailSecondsForSleep() * jmax (1.0, getSampleRate())))
+            tailing = false;
+    }
+    else if (inner != nullptr && ! (bypassMix >= 1.0f && target >= 1.0f))
     {
         const bool fading = bypassMix != target || bypassMix > 0.0f;
         if (fading)
@@ -788,28 +815,8 @@ void SlotProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
                 dry.copyFrom (c, 0, buffer, c, 0, n);
         }
 
-        inner->setPlayHead (&Tempo::get());
         const auto t0 = Time::getHighResolutionTicks();
-
-        if (innerChannels == buffer.getNumChannels())
-        {
-            inner->processBlock (buffer, midi);
-        }
-        else
-        {
-            const int numIn = buffer.getNumChannels();
-            scratch.setSize (jmax (2, innerChannels), n, false, false, true);
-            scratch.clear();
-
-            for (int c = 0; c < jmin (numIn, innerChannels); ++c)
-                scratch.copyFrom (c, 0, buffer, c, 0, n);
-
-            AudioBuffer<float> view (scratch.getArrayOfWritePointers(), innerChannels, n);
-            inner->processBlock (view, midi);
-
-            for (int c = 0; c < numIn; ++c)
-                buffer.copyFrom (c, 0, scratch, jmin (c, innerChannels - 1), 0, n);
-        }
+        runInner (buffer, midi);
 
         const double elapsed = Time::highResolutionTicksToSeconds (Time::getHighResolutionTicks() - t0);
         const double budget = (double) n / jmax (1.0, getSampleRate());
@@ -846,6 +853,31 @@ void SlotProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
         if (m > outPeaks[(size_t) c].load())
             outPeaks[(size_t) c].store (m);
     }
+}
+
+void SlotProcessor::runInner (AudioBuffer<float>& buffer, MidiBuffer& midi)
+{
+    const int n = buffer.getNumSamples();
+    inner->setPlayHead (&Tempo::get());
+
+    if (innerChannels == buffer.getNumChannels())
+    {
+        inner->processBlock (buffer, midi);
+        return;
+    }
+
+    const int numIn = buffer.getNumChannels();
+    scratch.setSize (jmax (2, innerChannels), n, false, false, true);
+    scratch.clear();
+
+    for (int c = 0; c < jmin (numIn, innerChannels); ++c)
+        scratch.copyFrom (c, 0, buffer, c, 0, n);
+
+    AudioBuffer<float> view (scratch.getArrayOfWritePointers(), innerChannels, n);
+    inner->processBlock (view, midi);
+
+    for (int c = 0; c < numIn; ++c)
+        buffer.copyFrom (c, 0, scratch, jmin (c, innerChannels - 1), 0, n);
 }
 
 std::unique_ptr<XmlElement> SlotProcessor::createXml() const

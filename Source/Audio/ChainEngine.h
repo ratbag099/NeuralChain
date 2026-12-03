@@ -71,7 +71,9 @@ public:
     int suggestColumn (const ModuleSpec&, int path, int row) const;
 
     /** 'then' runs once the block is in place (not if the load failed or another preset was loaded meanwhile). */
-    void placeModule (const ModuleSpec&, CellPos, std::function<void (SlotProcessor*)> then = {});
+    /** state: a block's saved state (paste), else the plugin's defaults. */
+    void placeModule (const ModuleSpec&, CellPos, std::function<void (SlotProcessor*)> then = {},
+                      const MemoryBlock* state = nullptr, float inDb = 0.0f, float outDb = 0.0f);
     /** Amp + its cab and EQ from the same plugin, placed after the amp in the same row (one tap in the picker). */
     void placeRig (const ModuleSpec& amp, const std::optional<ModuleSpec>& cab, const std::optional<ModuleSpec>& eq, CellPos,
                    std::function<void (SlotProcessor*)> thenAmp = {});
@@ -80,6 +82,14 @@ public:
     void removeModule (SlotProcessor*);
     /** Moves a block to another cell (swaps with the block there). Returns an error text if a rule forbids it. */
     String moveModule (SlotProcessor*, CellPos to);
+    /** Amp, cab and EQ of one plugin grouped: dragging one moves all three (saved with the preset). */
+    bool isRigGrouped() const noexcept                           { return rigGrouped; }
+    void setRigGrouped (bool g)                                  { rigGrouped = g; markDirty(); sendChangeMessage(); }
+    /** The amp / cab / EQ blocks of one plugin in the row of p (amp first, by column) - p's rig, even if not grouped. */
+    std::vector<SlotProcessor*> rigOf (const SlotProcessor* p) const;
+    /** Moves a grouped rig: the grabbed block goes to 'to', the others keep their distance to it; blocks in the way
+        take the cells the rig leaves. */
+    String moveRig (SlotProcessor* grabbed, CellPos to);
     void clearChain();
 
     bool isLoading() const noexcept                              { return pendingLoads > 0 || loadingPreset; }
@@ -122,7 +132,10 @@ public:
     /** Spillover (needs gapless): on a preset change the old preset stops getting the guitar but keeps playing until
         its delay / reverb tails have died away (at most 10 s), instead of being cut. */
     bool isSpillover() const noexcept                            { return spillover; }
-    void setSpillover (bool on)                                  { spillover = on; }
+    /** Separate-process mode: the new instances of a preset start loading at the same time (each in its own
+        helper process) instead of one after another. */
+    void setParallelLoading (bool on)                            { parallelLoading = on; }
+    void setSpillover (bool on)                                  { spillover = on; SlotProcessor::tailSpillEnabled = on; }
 
     /** Metronome click on its own outputs: 0 = main output, 1 = 3/4, 2 = 5/6, 3 = 7/8. Falls back to the main output
         when the interface has no such outputs (or they are not enabled in the audio settings). */
@@ -200,6 +213,8 @@ public:
     bool isDirty() const noexcept                                { return dirty; }
     void markDirty()                                             { dirty = true; }
     void clearDirty()                                            { dirty = false; sendChangeMessage(); }
+    /** The next load (loadFromXml) ends as edited (A/B compare: the edits come back). Call before loading. */
+    void markDirtyAfterLoad()                                    { dirtyAfterLoad = true; }
 
     /** The metronome keeps its global settings unless this preset stores its own copy (tempo, beats, accent, level,
         sound). A preset that stores them applies them when it loads. */
@@ -307,7 +322,7 @@ private:
     void syncLinked (SlotProcessor* amp);
     void syncAllLinked();
     void rememberEngagedStates();
-    void applyScene (int index);
+    void applyScene (int index, bool ringOut = false);
     void storeValue (int blockId, const String& key, float v, float previous);
     float currentValueOf (SlotProcessor*, const String& key) const;
     void forgetBlock (int id);
@@ -351,6 +366,19 @@ private:
     bool outgoingPath2 = false;
     std::set<int> promoting;             // guests that are getting an instance of their own
     bool shareInstances = true, regroupPending = false, gapless = true, spillover = true, autoArrange = true;
+    bool parallelLoading = false;
+
+    /** An instance started early for a load item (parallel loading). */
+    struct Prefetch
+    {
+        std::unique_ptr<AudioPluginInstance> instance;
+        String error;
+        bool done = false, cancelled = false;
+        std::function<void (std::unique_ptr<AudioPluginInstance>, const String&)> waiter;
+    };
+    std::map<int, std::shared_ptr<Prefetch>> prefetches;      // by load item id
+    void startPrefetches (const std::vector<LoadItem>&);
+    void cancelPrefetches();
     std::vector<std::vector<LoadItem>> toPrepare;   // presets whose instances are being loaded in the background
     std::vector<ModuleSpec> warmPlugins;            // one spare of each of these is kept loaded
     bool isLastWarmSpare (const Block&) const;
@@ -358,7 +386,7 @@ private:
     std::map<String, MemoryBlock> defaultStates;   // plugin id -> state of a fresh instance
     std::shared_ptr<std::vector<LoadItem>> pendingItems;
     int maxSpares = 3;
-    bool rigLinked = true, loadingPreset = false, dirtyAfterLoad = false;
+    bool rigLinked = true, rigGrouped = false, loadingPreset = false, dirtyAfterLoad = false;
     int loadDone = 0, loadTotal = 0, loadNew = 0, loadReused = 0, loadShared = 0;
     double loadStartMs = 0.0;
     String lastLoadReport;
