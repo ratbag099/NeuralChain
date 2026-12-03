@@ -45,6 +45,8 @@ const Path& Icons::forType (const String& type)
         { "wah",        svg ("M4 18l8-12 8 12zM9 14h6") },
         { "octaver",    svg ("M12 20V4M6 10l6-6 6 6M6 20h12") },
         { "pitch",      svg ("M12 20V4M6 10l6-6 6 6") },
+        { "volume",     svg ("M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11") },
+        { "utility",    svg ("M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4") },
     };
     static const Path fallback = svg ("M5 5h14v14H5zM9 12h6");
 
