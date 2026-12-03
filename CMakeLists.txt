@@ -40,6 +40,8 @@ endif()
 juce_add_gui_app(NeuralChain
     PRODUCT_NAME "NeuralChain"
     COMPANY_NAME "NeuralChain"
+    ICON_BIG     "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon.png"
+    ICON_SMALL   "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon.png"
     VERSION      ${PROJECT_VERSION})
 
 file(GLOB_RECURSE NC_SOURCES CONFIGURE_DEPENDS
