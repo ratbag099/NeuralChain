@@ -11,13 +11,14 @@
 #include "UI/PluginPresetsPanel.h"
 #include "UI/CapturesPanel.h"
 #include "UI/TunerView.h"
+#include "UI/TransportBoxes.h"
 
 /** Everything the user sees, laid out on a 1200 x 800 design surface (MainComponent scales it uniformly):
 
         HEADER     menu  < BANK 03 · PRESET B / Petrucci Lead >          GATE / TRANSPOSE
         TOOLBAR    [GRID | GEAR VIEW]        scene              [INPUT 1 | INPUT 2] or [+ ADD INPUT 2]
         CONTENT    grid (main row + parallel lane) or gear view
-        FOOTER     [SCENES | STOMPS | PRESETS]  TEMPO   MASTER   PRESETS PLUGINS MIDI AUDIO  [ ]
+        FOOTER     [SCENES | STOMPS | PRESETS | LOOPER]  CLICK [=]  MASTER   PRESETS PLUGINS MIDI AUDIO  [ ]
                    six footswitches
 
     Overlays: block editor, block picker, tuner, drawers. */
@@ -52,6 +53,8 @@ public:
     void openEditor (SlotProcessor*);
     void showPicker (CellPos, SlotProcessor* current);
     void setGearView (bool);
+    void openLooper()                               { showLooperBox(); }
+    void openMetronome()                            { showMetronomeBox(); }
 
     /** Touch-friendly yes / no question over everything. */
     void confirm (const String& title, const String& message, const String& okText, bool danger, std::function<void()> onOk);
@@ -83,6 +86,10 @@ private:
     void showMixBox (int path);
     void showMasterBox();
     void showCpuBox();
+    void showMetronomeBox();
+    void showLooperBox();
+    void saveLoop();
+    void toggleRecording();
     void updateToolbar();
     int currentPath() const                         { return pathTabs.isVisible() ? pathTabs.getSelected() : 0; }
     Rectangle<int> contentArea() const;

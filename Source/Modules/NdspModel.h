@@ -46,9 +46,11 @@ namespace NdspModel
     struct Section
     {
         String tag;                              // "preFXParameters"
-        std::optional<ModuleRole> role;          // nullopt = utility (tuner, metronome, volume ...)
+        std::optional<ModuleRole> role;          // nullopt = utility (tuner, metronome, MIDI ...)
         std::vector<Child> children;             // pedals, amp variants or EQ variants
         StringArray attrs;                       // the section's own attributes except sectionActive (cab controls)
+        bool whole = false;                      // a pedal that is the whole section (volume, octaver, pitch section)
+        String type;                             // its canonical effect type ("volume", "octaver", "pitch")
     };
 
     struct Info
@@ -66,6 +68,8 @@ namespace NdspModel
     XmlElement* parametersOf (XmlElement& appModel);
     XmlElement* sectionOf (XmlElement& appModel, const String& sectionTag);
     XmlElement* childOf (XmlElement& appModel, const String& sectionTag, const String& childTag);
+    /** The nodes inside a section (inside its <subModels>). */
+    std::vector<XmlElement*> kidsOf (XmlElement& section);
 
     /** Switches everything off except the module (which is set on/off), disables the plugin's own gate (NeuralChain
         has one global gate) and sets transpose. The plugin's doubler is kept on amp modules (it is the amp block's

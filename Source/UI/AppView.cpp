@@ -1,4 +1,6 @@
 #include "UI/AppView.h"
+#include "Audio/Looper.h"
+#include "Audio/Recorder.h"
 #include "Native/NativeBlocks.h"
 #include "Settings/AppSettings.h"
 
@@ -112,6 +114,7 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
     footer.onFullscreen = [this] { if (onFullscreen) onFullscreen(); };
     footer.onMaster = [this] { showMasterBox(); };
     footer.onCpu = [this] { showCpuBox(); };
+    footer.onMetronome = [this] { showMetronomeBox(); };
 
     // --- grid / gear
     grid.onOpenBlock = [this] (SlotProcessor* s) { openEditor (s); };
@@ -169,6 +172,9 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
     foot.onToggleTuner = [this] { toggleTuner(); };
     foot.isTunerOpen = [this] { return isTunerOpen(); };
     foot.onSwitchMenu = [this] (int sw) { showSwitchMenu (sw); };
+    foot.onToggleMetronome = [] { Metronome::get().toggle(); };
+    foot.onSaveLoop = [this] { saveLoop(); };
+    foot.onToggleRecording = [this] { toggleRecording(); };
 
     engine.addChangeListener (this);
 
@@ -187,6 +193,9 @@ AppView::~AppView()
     foot.onToggleTuner = nullptr;
     foot.isTunerOpen = nullptr;
     foot.onSwitchMenu = nullptr;
+    foot.onToggleMetronome = nullptr;
+    foot.onSaveLoop = nullptr;
+    foot.onToggleRecording = nullptr;
 }
 
 //==============================================================================
@@ -519,6 +528,11 @@ void AppView::showSwitchMenu (int sw)
             m.addItem (id++, s->getSpec().title() + dot + s->getSpec().sourceName(), true, engine.getStomp (sw) == s);
         m.addItem (99, "None", true, engine.getStomp (sw) == nullptr);
     }
+    else if (mode == FootController::Mode::looper)
+    {
+        showLooperBox();   // long press in LOOPER mode: the looper panel
+        return;
+    }
     else
     {
         return;
@@ -652,6 +666,48 @@ void AppView::showCpuBox()
 {
     CallOutBox::launchAsynchronously (std::make_unique<CpuBox> (engine),
                                       footer.getScreenBounds().withHeight (60).withSizeKeepingCentre (200, 40), nullptr);
+}
+
+void AppView::showMetronomeBox()
+{
+    CallOutBox::launchAsynchronously (std::make_unique<MetronomeBox> (engine),
+                                      footer.getScreenBounds().withHeight (60).withX (footer.getScreenX() + 330).withWidth (200), nullptr);
+}
+
+void AppView::showLooperBox()
+{
+    auto box = std::make_unique<LooperBox>();
+    box->onSaveLoop = [this] { saveLoop(); };
+    box->onToggleRecording = [this] { toggleRecording(); };
+    box->onMessage = [this] (const String& m) { showMessage (m, 7000); };
+    CallOutBox::launchAsynchronously (std::move (box), footer.getScreenBounds().withHeight (60).withSizeKeepingCentre (200, 40), nullptr);
+}
+
+void AppView::saveLoop()
+{
+    if (! Looper::get().hasLoop())
+    {
+        showMessage ("There is no loop to save yet.", 4000);
+        return;
+    }
+
+    const auto file = Looper::newLoopFile();
+    const auto error = Looper::get().save (file);
+    showMessage (error.isNotEmpty() ? error : "Loop saved: " + file.getFullPathName(), 8000);
+}
+
+void AppView::toggleRecording()
+{
+    auto& rec = Recorder::get();
+    if (rec.isRecording())
+    {
+        rec.stop();
+        showMessage ("Recording saved: " + rec.getFile().getFullPathName(), 9000);
+        return;
+    }
+
+    const auto error = rec.start();
+    showMessage (error.isNotEmpty() ? error : "Recording the output to " + rec.getFile().getFileName(), 5000);
 }
 
 //==============================================================================

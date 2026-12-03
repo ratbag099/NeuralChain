@@ -16,8 +16,16 @@ class MainComponent final : public Component,
                             private Timer
 {
 public:
-    MainComponent();
+    /** pluginMode: NeuralChain runs inside a DAW (VST3). The DAW owns the audio and MIDI (the plugin drives the engine's
+        graph), presets / state live in the DAW project, and plugins are not scanned (the app's plugin list is used). */
+    explicit MainComponent (bool pluginMode = false);
     ~MainComponent() override;
+
+    ChainEngine& getEngine() noexcept                { return engine; }
+    FootController& getFoot() noexcept               { return *foot; }
+    /** Plugin version: everything the DAW project stores (the chain plus which library preset it is). */
+    std::unique_ptr<XmlElement> createPluginState();
+    void restorePluginState (const XmlElement&);
 
     void resized() override;
     void paint (Graphics&) override;
@@ -57,6 +65,8 @@ private:
 
     // Declaration order matters for destruction: the look-and-feel outlives all components,
     // and the engine outlives the editor windows, the foot controller and the view.
+    const bool pluginMode;
+    bool outOfProcess = false;
     NeuralLookAndFeel lnf;
     AudioPluginFormatManager formatManager;
     KnownPluginList knownList;

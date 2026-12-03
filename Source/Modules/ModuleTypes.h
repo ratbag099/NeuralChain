@@ -38,12 +38,16 @@ struct ModuleSpec
     PluginDescription plugin;
     ModuleRole role = ModuleRole::pre;
     String sectionTag;     // e.g. "preFXParameters", "ampParameters"
-    String effectTag;      // pedal node, e.g. "overdrive" (empty for amp / cab / eq)
+    String effectTag;      // pedal node, e.g. "overdrive" (empty for amp / cab / eq, and for a whole-section pedal)
     String effectType;     // canonical type, e.g. "drive" (empty for amp / cab / eq)
     String label;          // built-in blocks: the capture / IR name shown instead of the module title
 
     /** Built-in blocks (NAM capture, IR cab) run in NeuralChain itself, not in a plugin. */
     bool isNative() const                    { return plugin.pluginFormatName == "NeuralChain"; }
+
+    /** A pedal that is a whole section of its own (Petrucci X volume pedal, an octaver / pitch section such as in
+        Gojira X): switched with the section, no pedal node inside it. */
+    bool isWholeSection() const              { return ModuleTypes::isPedal (role) && effectTag.isEmpty() && ! isNative(); }
 
     bool isValid() const                     { return plugin.fileOrIdentifier.isNotEmpty() && sectionTag.isNotEmpty(); }
     String title() const;                    // "Overdrive", "Amp", "Cab", "EQ"

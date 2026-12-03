@@ -106,7 +106,14 @@ namespace ModuleControls
         {
             case ModuleRole::pre:
             case ModuleRole::post:
-                if (auto* fx = NdspModel::childOf (appModel, spec.sectionTag, spec.effectTag))
+                if (spec.isWholeSection())
+                {
+                    // the section's own knobs and those of the nodes inside it (Petrucci X: <volume volumeGain ...>)
+                    addAttributes (out, *section, {}, "sectionActive", false);
+                    for (auto* kid : NdspModel::kidsOf (*section))
+                        addAttributes (out, *kid, kid->getTagName(), {}, false);
+                }
+                else if (auto* fx = NdspModel::childOf (appModel, spec.sectionTag, spec.effectTag))
                     addAttributes (out, *fx, spec.effectTag, spec.effectTag + "Active", false);
                 break;
 

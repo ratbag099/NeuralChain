@@ -105,8 +105,31 @@ CapturesPanel::CapturesPanel()
         });
     };
 
-    // TONE3000 is where most shared NAM captures and IRs live: download there, into the folder above
-    webButton.onClick = [] { URL ("https://www.tone3000.com").launchInDefaultBrowser(); };
+    // TONE3000 is where most shared NAM captures and IRs live: browse and download them right here
+    webButton.setClickingTogglesState (false);
+    webButton.onClick = [this] { setOnline (! online); };
+
+    onlinePanel.onPick = [this] (const File& f)
+    {
+        rescan();          // the download is in the folder now
+        if (onPick)
+            onPick (f);
+    };
+    addChildComponent (onlinePanel);
+}
+
+void CapturesPanel::setOnline (bool on)
+{
+    online = on;
+    webButton.setToggleState (on, dontSendNotification);
+    webButton.setButtonText (on ? "MY FILES" : "TONE3000");
+    onlinePanel.setVisible (on);
+    view.setVisible (! on);
+    search.setVisible (! on);
+    if (on)
+        onlinePanel.show (kind == Kind::ir, folderFor (kind));
+    resized();
+    repaint();
 }
 
 CapturesPanel::~CapturesPanel() = default;
@@ -117,6 +140,8 @@ void CapturesPanel::show (Kind k, const File& cur)
     current = cur;
     search.clear();
     rescan();
+    if (online)
+        onlinePanel.show (kind == Kind::ir, folderFor (kind));
 }
 
 void CapturesPanel::rescan()
@@ -189,6 +214,7 @@ void CapturesPanel::resized()
     search.setBounds (infoArea.removeFromRight (jmin (300, infoArea.getWidth() / 2)).withSizeKeepingCentre (jmin (300, infoArea.getWidth() / 2), 48));
     r.removeFromTop (10);
     view.setBounds (r);
+    onlinePanel.setBounds (r);
     layoutRows();
 }
 
@@ -227,10 +253,10 @@ void CapturesPanel::paint (Graphics& g)
         info << "  (" << files.size() << (truncated ? "+" : "") << (kind == Kind::nam ? " captures)" : " IRs)");
     drawFittedLine (g, info, infoArea.toFloat().withTrimmedRight (10.0f), Justification::centredLeft, Theme::font (16.0f, true), Theme::dim);
 
-    if (files.isEmpty())
+    if (files.isEmpty() && ! online)
     {
         const String text = kind == Kind::nam
-            ? "No .nam captures in this folder yet. Download amp and pedal captures (for example from TONE3000) into it, "
+            ? "No .nam captures in this folder yet. TONE3000 browses and downloads captures right here, "
               "or CHANGE FOLDER to where yours are. OPEN FILE loads one from anywhere."
             : "No IR files (.wav) in this folder yet. Put your cabinet IRs into it, or CHANGE FOLDER to where they are.";
         g.setColour (Theme::dim);

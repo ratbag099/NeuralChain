@@ -1,4 +1,6 @@
 #include "Control/FootController.h"
+#include "Audio/Looper.h"
+#include "Audio/Recorder.h"
 #include "Audio/Tempo.h"
 #include "Presets/PresetLibrary.h"
 #include "Settings/AppSettings.h"
@@ -7,7 +9,7 @@ FootController::FootController (AudioDeviceManager& dm, ChainEngine& e)
     : deviceManager (dm), engine (e)
 {
     loadConfig();
-    mode = (Mode) jlimit (0, 2, (int) AppSettings::get().getValue ("footMode", 0));
+    mode = (Mode) jlimit (0, numModes - 1, (int) AppSettings::get().getValue ("footMode", 0));
     deviceManager.addMidiInputDeviceCallback ({}, this);
     refreshInputs();
     startTimer (40);
@@ -238,6 +240,27 @@ bool FootController::holdAction (int sw, bool fromScreen)
         return true;
     }
 
+    if (mode == Mode::looper && sw == 1)
+    {
+        Looper::get().clear();
+        sendChangeMessage();
+        return true;
+    }
+
+    if (mode == Mode::looper && sw == 2)
+    {
+        Looper::get().redo();
+        sendChangeMessage();
+        return true;
+    }
+
+    // hold switch 4 on the controller: metronome on / off (on screen the long press keeps its menu)
+    if (sw == 3 && ! fromScreen && onToggleMetronome)
+    {
+        onToggleMetronome();
+        return true;
+    }
+
     if (fromScreen && onSwitchMenu)
     {
         onSwitchMenu (sw);
@@ -287,6 +310,21 @@ void FootController::tap (int sw)
                 setBrowseBank (browseBank + (sw == 4 ? -1 : 1));
             }
             break;
+
+        case Mode::looper:
+        {
+            auto& looper = Looper::get();
+            switch (sw)
+            {
+                case 0:  looper.pressMain(); break;
+                case 1:  looper.pressStop(); break;
+                case 2:  if (looper.canUndo()) looper.undo(); else if (looper.canRedo()) looper.redo(); break;
+                case 3:  if (onSaveLoop) onSaveLoop(); break;
+                case 4:  if (onToggleRecording) onToggleRecording(); break;
+                default: nextMode(); break;
+            }
+            break;
+        }
     }
 
     sendChangeMessage();
@@ -310,12 +348,19 @@ void FootController::setMode (Mode m)
 
 void FootController::nextMode()
 {
-    setMode ((Mode) (((int) mode + 1) % 3));
+    setMode ((Mode) (((int) mode + 1) % numModes));
 }
 
 String FootController::modeName (Mode m)
 {
-    return m == Mode::scenes ? "SCENES" : (m == Mode::stomps ? "STOMPS" : "PRESETS");
+    switch (m)
+    {
+        case Mode::scenes:  return "SCENES";
+        case Mode::stomps:  return "STOMPS";
+        case Mode::presets: return "PRESETS";
+        case Mode::looper:  return "LOOPER";
+    }
+    return {};
 }
 
 Colour FootController::sceneColour (int scene)
@@ -327,7 +372,7 @@ Colour FootController::sceneColour (int scene)
 FootController::SwitchInfo FootController::describe (int sw) const
 {
     SwitchInfo info;
-    const auto next = modeName ((Mode) (((int) mode + 1) % 3));
+    const auto next = modeName ((Mode) (((int) mode + 1) % numModes));
 
     switch (mode)
     {
@@ -385,6 +430,65 @@ FootController::SwitchInfo FootController::describe (int sw) const
                 info.colour = Colour (0xffe6e8ec);
             }
             break;
+
+        case Mode::looper:
+        {
+            const auto& looper = Looper::get();
+            const auto state = looper.getState();
+            auto mmss = [] (double s) { const int t = (int) s; return String (t / 60) + ":" + String (t % 60).paddedLeft ('0', 2); };
+            const Colour red (0xffff4d42), green (0xff45c27a), white (0xffe6e8ec);
+
+            switch (sw)
+            {
+                case 0:
+                    switch (state)
+                    {
+                        case Looper::State::empty:       info.label = "REC";  info.sub = "start a loop";  info.colour = red; break;
+                        case Looper::State::recording:   info.label = "PLAY"; info.sub = "rec " + mmss (looper.getRecordedSeconds()); info.colour = red; info.lit = true; break;
+                        case Looper::State::playing:     info.label = "DUB";  info.sub = mmss (looper.getPositionSeconds()) + " / " + mmss (looper.getLengthSeconds()); info.colour = green; info.lit = true; break;
+                        case Looper::State::overdubbing: info.label = "PLAY"; info.sub = "overdub " + mmss (looper.getPositionSeconds()); info.colour = red; info.lit = true; break;
+                        case Looper::State::stopped:     info.label = "PLAY"; info.sub = "stopped " + mmss (looper.getLengthSeconds()); info.colour = green; break;
+                    }
+                    break;
+
+                case 1:
+                    info.label = state == Looper::State::stopped ? "PLAY" : "STOP";
+                    info.sub = "from the top";
+                    info.colour = white;
+                    info.enabled = state != Looper::State::empty;
+                    info.hold = "HOLD: CLEAR";
+                    break;
+
+                case 2:
+                    info.label = looper.canUndo() || ! looper.canRedo() ? "UNDO" : "REDO";
+                    info.sub = "last overdub";
+                    info.colour = Colour (0xffe9c46a);
+                    info.enabled = looper.canUndo() || looper.canRedo();
+                    info.hold = "HOLD: REDO";
+                    break;
+
+                case 3:
+                    info.label = "SAVE LOOP";
+                    info.sub = "to a WAV file";
+                    info.colour = Colour (0xff5fd0e6);
+                    info.enabled = looper.hasLoop();
+                    break;
+
+                case 4:
+                {
+                    const bool rec = Recorder::get().isRecording();
+                    info.label = rec ? "STOP REC" : "RECORD";
+                    info.sub = rec ? mmss (Recorder::get().getSeconds()) : "the output";
+                    info.colour = red;
+                    info.lit = rec;
+                    break;
+                }
+
+                default:
+                    break;
+            }
+            break;
+        }
     }
 
     if (sw == 5 && mode != Mode::presets)
@@ -394,7 +498,9 @@ FootController::SwitchInfo FootController::describe (int sw) const
         info.colour = Colour (0xffe6e8ec);
     }
 
+    if (sw == 3 && hasLiveLogic()) info.hold = "HOLD: CLICK";
     if (sw == 4) info.hold = "HOLD: TUNER";
+    if (sw == 5 && mode == Mode::looper) info.hold = "TAP / HOLD";
     if (sw == 5) info.hold = mode == Mode::presets ? "HOLD: MODE" : "TAP / HOLD";
 
     return info;

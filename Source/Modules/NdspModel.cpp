@@ -109,9 +109,16 @@ namespace NdspModel
         const auto t = tag.toLowerCase();
 
         // careful: every section tag ends in "Parameters", which contains "meter"
-        if (t.startsWith ("tuner") || t.startsWith ("metronome") || t.startsWith ("volume")
+        if (t.startsWith ("tuner") || t.startsWith ("metronome")
             || t.startsWith ("midi") || t.startsWith ("meters") || t.startsWith ("preset"))
             return std::nullopt;
+
+        // sections that are one pedal on their own: the volume pedal (Petrucci X, listed between amp and post-FX),
+        // octaver / pitch-shift sections (e.g. Gojira X's)
+        if (t.startsWith ("volume"))                                          return ModuleRole::post;
+        if (t.contains ("octav") || t.contains ("pitch") || t.contains ("whammy") || t.contains ("harmoni")
+            || t.contains ("shifter"))
+            return ModuleRole::pre;
 
         if (t.contains ("postfx") || t == "fxparameters")                     return ModuleRole::post;
         if (t.contains ("prefx") || t.contains ("pedal") || t.contains ("wahcomp") || t.contains ("stomp"))
@@ -137,6 +144,13 @@ namespace NdspModel
     {
         auto* s = sectionOf (appModel, sectionTag);
         return s != nullptr ? findKid (*s, childTag) : nullptr;
+    }
+
+    std::vector<XmlElement*> kidsOf (XmlElement& section)
+    {
+        std::vector<XmlElement*> out;
+        forEachKid (section, [&] (XmlElement& k) { out.push_back (&k); });
+        return out;
     }
 
     const Section* Info::findSection (const String& tag) const
@@ -187,6 +201,13 @@ namespace NdspModel
                 sec.children.push_back (std::move (child));
             });
 
+            // a pedal section without switchable pedals inside is one pedal itself (volume, octaver, pitch)
+            if (sec.role && ModuleTypes::isPedal (*sec.role) && sec.children.empty())
+            {
+                sec.whole = true;
+                sec.type = ModuleTypes::canonicalEffectType (sec.tag.upToLastOccurrenceOf ("Parameters", false, false));
+            }
+
             info.sections.push_back (std::move (sec));
         });
 
@@ -230,8 +251,8 @@ namespace NdspModel
             for (auto& m : members)
                 if (m.spec.sectionTag == tag)
                 {
-                    if (ModuleTypes::isCore (m.spec.role)) core = &m;
-                    else                                   hasPedal = true;
+                    if (ModuleTypes::isCore (m.spec.role) || m.spec.isWholeSection()) core = &m;
+                    else                                                              hasPedal = true;
                 }
 
             if (core != nullptr)
@@ -291,7 +312,7 @@ namespace NdspModel
         if (ds == nullptr || ss == nullptr)
             return;
 
-        if (ModuleTypes::isCore (spec.role))
+        if (ModuleTypes::isCore (spec.role) || spec.isWholeSection())
         {
             copyDeep (*ds, *ss, { "sectionActive" });
 
@@ -347,7 +368,7 @@ namespace NdspModel
                 return;
 
             int child = 0;
-            if (ModuleTypes::isPedal (spec.role))
+            if (ModuleTypes::isPedal (spec.role) && ! spec.isWholeSection())
             {
                 int i = 0;
                 forEachKid (s, [&] (XmlElement& c) { ++i; if (c.getTagName() == spec.effectTag) child = i; });
@@ -367,7 +388,7 @@ namespace NdspModel
         if (s == nullptr)
             return false;
 
-        if (ModuleTypes::isCore (spec.role))
+        if (ModuleTypes::isCore (spec.role) || spec.isWholeSection())
             return s->getStringAttribute ("sectionActive") == "true";
 
         auto* c = findKid (*s, spec.effectTag);
@@ -380,7 +401,7 @@ namespace NdspModel
         if (s == nullptr)
             return;
 
-        if (ModuleTypes::isCore (spec.role))
+        if (ModuleTypes::isCore (spec.role) || spec.isWholeSection())
         {
             setBool (*s, "sectionActive", on);
             return;

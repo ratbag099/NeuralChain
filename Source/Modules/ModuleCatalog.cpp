@@ -91,6 +91,17 @@ void ModuleCatalog::rebuild (const KnownPluginList& known, std::function<File (c
                     continue;
                 }
 
+                if (section.whole)
+                {
+                    Entry e;
+                    e.spec.plugin = desc;
+                    e.spec.role = role;
+                    e.spec.sectionTag = section.tag;
+                    e.spec.effectType = section.type;
+                    entries.push_back (e);
+                    continue;
+                }
+
                 for (auto& child : section.children)
                 {
                     Entry e;

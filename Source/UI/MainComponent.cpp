@@ -1,31 +1,43 @@
 #include "UI/MainComponent.h"
 #include "Native/NativeBlocks.h"
 #include "Audio/Tempo.h"
+#include "Online/Tone3000.h"
+#include "Plugins/RemoteHost.h"
 #include "Presets/ChainFile.h"
 #include "Settings/AppSettings.h"
 #include "Settings/CrashHandler.h"
 #include "Settings/SessionMonitor.h"
 
-MainComponent::MainComponent()
-    : library (AppSettings::get().getPresetsDir())
+MainComponent::MainComponent (bool isPlugin)
+    : pluginMode (isPlugin), library (AppSettings::get().getPresetsDir())
 {
     startTimeMs = Time::getMillisecondCounter();
-    LookAndFeel::setDefaultLookAndFeel (&lnf);
+    LookAndFeel::setDefaultLookAndFeel (&lnf);   // (inside a DAW this is the plugin's own copy of JUCE)
 
     // --- plugin formats, cached plugin list, module catalog from earlier profiles
-    formatManager.addFormat (new VST3PluginFormat());
+    // plugins in separate processes (experimental): a crashing plugin only takes its helper process down.
+    // Not in the DAW plugin version (its helper would have to be the DAW).
+    outOfProcess = ! pluginMode && (bool) AppSettings::get().getValue ("outOfProcess", false);
+    if (outOfProcess)
+        formatManager.addFormat (new RemoteFormat (std::make_unique<VST3PluginFormat>()));
+    else
+        formatManager.addFormat (new VST3PluginFormat());
     formatManager.addFormat (new NativeFormat());   // built-in NAM and IR blocks
     scanner.loadCache();
     rebuildCatalog();
 
-    // --- audio device (restore the last setup; on first run prefer ASIO when drivers exist)
-    auto savedAudio = AppSettings::get().getAudioDeviceState();
-    const auto audioError = deviceManager.initialise (2, 2, savedAudio.get(), true);
-    if (audioError.isNotEmpty())
-        Logger::writeToLog ("Audio device init: " + audioError);
-    if (savedAudio == nullptr)
-        preferAsioOnFirstRun();
-    deviceManager.addChangeListener (this);
+    // --- audio device (restore the last setup; on first run prefer ASIO when drivers exist). The plugin version
+    // never opens an interface: the DAW plays it.
+    if (! pluginMode)
+    {
+        auto savedAudio = AppSettings::get().getAudioDeviceState();
+        const auto audioError = deviceManager.initialise (2, 2, savedAudio.get(), true);
+        if (audioError.isNotEmpty())
+            Logger::writeToLog ("Audio device init: " + audioError);
+        if (savedAudio == nullptr)
+            preferAsioOnFirstRun();
+        deviceManager.addChangeListener (this);
+    }
 
     if (auto* dev = deviceManager.getCurrentAudioDevice())
         Logger::writeToLog ("Audio device: " + dev->getName() + " (" + dev->getTypeName() + "), "
@@ -43,6 +55,9 @@ MainComponent::MainComponent()
     engine.setMaxSpareInstances ((int) AppSettings::get().getValue ("spareInstances", 3));
     engine.setShareInstances ((bool) AppSettings::get().getValue ("shareInstances", true));
     engine.setGapless ((bool) AppSettings::get().getValue ("gapless", true));
+    engine.setSpillover ((bool) AppSettings::get().getValue ("spillover", true));
+    engine.setAutoArrange ((bool) AppSettings::get().getValue ("autoArrange", true));
+    Metronome::get().loadFromSettings();
 
     // --- view
     view = std::make_unique<AppView> (engine, catalog, scanner, knownList, deviceManager, *foot, library);
@@ -69,6 +84,11 @@ MainComponent::MainComponent()
         view->slotReplaced (old, now);
     };
     engine.onMessage = [this] (const String& m) { view->showMessage (m, 9000); };
+    RemoteHost::onCrashed = [safe = SafePointer<MainComponent> (this)] (const String& name)
+    {
+        if (safe != nullptr)
+            safe->view->showMessage (name + " crashed in its own process - NeuralChain kept running. Reload the preset to restart it.", 15000);
+    };
     engine.addChangeListener (this);
 
     scanner.onFinished = [this]
@@ -85,7 +105,11 @@ MainComponent::MainComponent()
     currentPreset = jlimit (0, PresetLibrary::numPresets - 1, (int) AppSettings::get().getValue ("currentPreset", 0));
     currentName = AppSettings::get().getValue ("currentPresetName", "New preset").toString();
 
-    if (auto xml = parseXML (AppSettings::get().getAutosaveFile()))
+    if (pluginMode)
+    {
+        // the DAW restores the chain (restorePluginState); a new instance starts with the default chain
+    }
+    else if (auto xml = parseXML (AppSettings::get().getAutosaveFile()))
     {
         const auto error = engine.loadFromXml (*xml);
         if (error.isNotEmpty())
@@ -117,11 +141,15 @@ MainComponent::MainComponent()
 
     ensureDefaultChain();
     updateHeader();
-    scanner.startScan (false);
+    if (! pluginMode)
+        scanner.startScan (false);   // the scanner runs copies of the app: not possible inside a DAW
+    else if (catalog.getNumPlugins() == 0)
+        view->showMessage ("No Neural DSP plugins known yet: open the NeuralChain app once so it can find them. "
+                           "Built-in NAM and IR blocks work right away.", 15000);
     startTimerHz (15);
 
     const auto& previous = SessionMonitor::getPreviousSessionMessage();
-    if (previous.isNotEmpty())
+    if (previous.isNotEmpty() && ! pluginMode)
         view->showMessage (previous + "  (menu: Crash reports and logs folder)", 15000);
 }
 
@@ -131,25 +159,31 @@ MainComponent::~MainComponent()
     deviceManager.removeChangeListener (this);
     engine.removeChangeListener (this);
     scanner.onFinished = nullptr;
+    Recorder::get().shutdown();   // finish a running recording before the audio stops
+    Tone3000::shutdown();         // stops sign-in polling and downloads
 
-    if (! engine.isLoading())
-        ChainFile::autosave (engine);
-    rememberCurrent();
-
-    AppSettings::get().setAudioDeviceState (deviceManager.createStateXml().get());
+    if (! pluginMode)
+    {
+        if (! engine.isLoading())
+            ChainFile::autosave (engine);
+        rememberCurrent();
+        AppSettings::get().setAudioDeviceState (deviceManager.createStateXml().get());
+    }
     AppSettings::get().save();
 
     engine.onSlotAboutToBeRemoved = nullptr;
     engine.onSlotReplaced = nullptr;
     engine.onMessage = nullptr;
+    RemoteHost::onCrashed = nullptr;
     windows.clear();
     view = nullptr;
     foot = nullptr;
 
-    if (Desktop::getInstance().getKioskModeComponent() != nullptr)
+    if (Desktop::getInstance().getKioskModeComponent() != nullptr && ! pluginMode)
         Desktop::getInstance().setKioskModeComponent (nullptr, false);
 
-    LookAndFeel::setDefaultLookAndFeel (nullptr);
+    if (&LookAndFeel::getDefaultLookAndFeel() == &lnf)   // another plugin instance may have set its own since
+        LookAndFeel::setDefaultLookAndFeel (nullptr);
 }
 
 //==============================================================================
@@ -249,6 +283,9 @@ void MainComponent::timerCallback()
         updateHeader();
     }
 
+    if (pluginMode)
+        return;   // the session file, autosave and current preset belong to the app
+
     if (tick % 15 == 0)                            // once a second
         heartbeat (tick % 75 == 0);                // ...and to disk every 5 s
 
@@ -257,6 +294,35 @@ void MainComponent::timerCallback()
         ChainFile::autosave (engine);
         rememberCurrent();
     }
+}
+
+//==============================================================================
+// Plugin version: the DAW project's state
+
+std::unique_ptr<XmlElement> MainComponent::createPluginState()
+{
+    auto state = std::make_unique<XmlElement> ("NeuralChainPlugin");
+    state->setAttribute ("preset", currentPreset);
+    state->setAttribute ("name", currentName);
+    state->setAttribute ("dirty", engine.isDirty());
+    if (auto chain = engine.createXml())
+        state->addChildElement (chain.release());
+    return state;
+}
+
+void MainComponent::restorePluginState (const XmlElement& state)
+{
+    currentPreset = jlimit (0, PresetLibrary::numPresets - 1, state.getIntAttribute ("preset", 0));
+    currentName = state.getStringAttribute ("name", "New preset");
+
+    if (auto* chain = state.getChildByName ("NeuralChain"))
+    {
+        const auto error = engine.loadFromXml (*chain);
+        if (error.isNotEmpty())
+            view->showMessage (error, 9000);
+    }
+
+    updateHeader();
 }
 
 //==============================================================================
@@ -507,6 +573,7 @@ void MainComponent::newPreset()
     }
 
     engine.clearChain();
+    engine.setMetronomeInPreset (false);   // a new preset starts on the global metronome settings
     currentName = "New preset";
     ensureDefaultChain();
     updateHeader();
@@ -574,8 +641,14 @@ void MainComponent::showMenu()
     m.addSeparator();
     m.addItem (8, "Remove INPUT 2 path", engine.isPathEnabled (1));
     m.addItem (9, "Tuner  (T)");
-    m.addItem (10, "Tap tempo: " + String (Tempo::get().getBpm(), 1) + " BPM");
+    m.addItem (10, String (Metronome::get().isRunning() ? "Stop" : "Start") + " metronome  ("
+                   + String (Tempo::get().getBpm(), Tempo::get().getBpm() == std::round (Tempo::get().getBpm()) ? 0 : 1) + " BPM)");
+    m.addItem (15, "Metronome settings ...");
+    m.addItem (16, "Looper and recording ...");
     m.addItem (11, "Save edits when switching presets", true, autoSave);
+    if (! pluginMode)
+        m.addItem (17, "Run plugins in separate processes (experimental, restart)", true,
+                   (bool) AppSettings::get().getValue ("outOfProcess", false));
     m.addSeparator();
     m.addItem (12, "Full screen  (F11)");
     m.addItem (13, "Crash reports and logs folder");
@@ -597,11 +670,22 @@ void MainComponent::showMenu()
             case 7:  safe->exportChain(); break;
             case 8:  safe->engine.setPath2Enabled (false); break;
             case 9:  safe->view->toggleTuner(); break;
-            case 10: Tempo::get().tap(); break;
+            case 10: Metronome::get().toggle(); break;
             case 11: AppSettings::get().setValue ("autoSaveOnSwitch", ! autoSave); break;
             case 12: safe->toggleFullscreen(); break;
             case 13: safe->openCrashFolder(); break;
             case 14: safe->view->showPluginPresets(); break;
+            case 15: safe->view->openMetronome(); break;
+            case 16: safe->view->openLooper(); break;
+            case 17:
+            {
+                const bool on = ! (bool) AppSettings::get().getValue ("outOfProcess", false);
+                AppSettings::get().setValue ("outOfProcess", on);
+                AppSettings::get().save();
+                safe->view->showMessage (on ? "Plugins will run in separate processes after restarting NeuralChain (experimental)."
+                                            : "Plugins will run inside NeuralChain again after restarting.", 9000);
+                break;
+            }
             default: break;
         }
     });
@@ -769,6 +853,9 @@ void MainComponent::preferAsioOnFirstRun()
 
 void MainComponent::toggleFullscreen()
 {
+    if (pluginMode)
+        return;   // the DAW owns the plugin window
+
     auto& desktop = Desktop::getInstance();
 
     if (desktop.getKioskModeComponent() != nullptr)

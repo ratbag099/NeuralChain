@@ -30,7 +30,8 @@ struct CellPos
     Threading: message thread only. Plugins are created asynchronously and handed to the graph, which swaps its
     render sequence without blocking audio. When a preset is loaded, instances of the same plugin module are reused
     (new state applied) instead of being created again, which makes preset changes much faster. */
-class ChainEngine : public ChangeBroadcaster
+class ChainEngine : public ChangeBroadcaster,
+                    private ChangeListener
 {
 public:
     static constexpr int numCols = 8, numPaths = 2, numRows = 2, numScenes = 5, numStomps = 5;
@@ -82,6 +83,10 @@ public:
     void clearChain();
 
     bool isLoading() const noexcept                              { return pendingLoads > 0 || loadingPreset; }
+    /** True while the previous preset is still playing (gapless change / spillover tails). */
+    bool hasOutgoing() const noexcept                            { return ! outgoing.empty(); }
+    /** The audio graph (tests and the plugin version drive it without an audio device). */
+    AudioProcessorGraph& getGraph() noexcept                     { return graph; }
     /** While a preset loads: blocks placed so far / blocks in the preset. */
     std::pair<int, int> getLoadProgress() const noexcept         { return { loadDone, loadTotal }; }
     /** "0.84 s - 6 reused, 2 new" for the last preset load. */
@@ -106,6 +111,24 @@ public:
     /** Gapless preset changes: the old preset keeps playing while the new one is built, then they crossfade. */
     bool isGapless() const noexcept                              { return gapless; }
     void setGapless (bool on)                                    { gapless = on; }
+    /** Auto-arrange (needs shared instances): when a block is placed next to blocks of the same plugin in an order the
+        plugin cannot share, they are put into the plugin's own order (sharing wins over the exact placement). */
+    bool isAutoArrange() const noexcept                          { return autoArrange; }
+    void setAutoArrange (bool on)                                { autoArrange = on; }
+    /** Puts neighbouring blocks of one plugin on this path into the plugin's order where that lets them share one
+        instance. Returns true if blocks moved. */
+    bool arrangeForSharing (int path);
+
+    /** Spillover (needs gapless): on a preset change the old preset stops getting the guitar but keeps playing until
+        its delay / reverb tails have died away (at most 10 s), instead of being cut. */
+    bool isSpillover() const noexcept                            { return spillover; }
+    void setSpillover (bool on)                                  { spillover = on; }
+
+    /** Metronome click on its own outputs: 0 = main output, 1 = 3/4, 2 = 5/6, 3 = 7/8. Falls back to the main output
+        when the interface has no such outputs (or they are not enabled in the audio settings). */
+    void setClickOutput (int pair);
+    /** Output channels the audio device has enabled. */
+    int getNumOutputChannels() const;
     /** Loads instances in the background (as spares) for presets that may come next, so changing to them is
         quick. 'chains' = saved presets (XML). Runs one instance at a time while nothing else loads. */
     void prepareInstancesFor (const std::vector<std::unique_ptr<XmlElement>>& chains);
@@ -174,6 +197,13 @@ public:
     bool isDirty() const noexcept                                { return dirty; }
     void markDirty()                                             { dirty = true; }
     void clearDirty()                                            { dirty = false; sendChangeMessage(); }
+
+    /** The metronome keeps its global settings unless this preset stores its own copy (tempo, beats, accent, level,
+        sound). A preset that stores them applies them when it loads. */
+    bool isMetronomeInPreset() const noexcept                    { return metInPreset; }
+    void setMetronomeInPreset (bool);
+    /** Applies the settings this preset was loaded or saved with. False when it stores none. */
+    bool loadMetronomeFromPreset();
 
     //==============================================================================
     std::unique_ptr<XmlElement> createXml() const;
@@ -256,7 +286,9 @@ private:
     // gapless
     void connectChain (const std::vector<Block>&, int side);
     void startCrossfade();
+    void watchSpillover (int gen, int ticks, int quietTicks);
     void releaseOutgoing();
+    void changeListenerCallback (ChangeBroadcaster*) override;   // audio device changed: rewire the click output
     void prepareNext();
     std::vector<LoadItem> itemsFromXml (const XmlElement&, bool forPreparing);
 
@@ -289,6 +321,10 @@ private:
     // per side (live preset / outgoing preset of a gapless change): lane levels and the crossfade stage
     std::array<std::array<std::array<Node::Ptr, 2>, numPaths>, 2> laneGainNodes;
     std::array<std::array<Node::Ptr, numPaths>, 2> fadeNodes;
+    // per side: the guitar feeding that side's chain (shut for the old preset while its tails spill over)
+    std::array<std::array<Node::Ptr, numPaths>, 2> feedNodes;
+    std::array<std::array<StageProcessor*, numPaths>, 2> feeds {};
+    Node::Ptr clickNode;
     std::array<StageProcessor*, numPaths> inputs {}, pathOut {};
     std::array<std::array<std::array<StageProcessor*, 2>, numPaths>, 2> laneGainSides {};
     std::array<std::array<StageProcessor*, numPaths>, 2> fades {};
@@ -302,7 +338,7 @@ private:
     std::vector<Block> outgoing;         // gapless change: the previous preset, playing until the new one is ready
     bool outgoingPath2 = false;
     std::set<int> promoting;             // guests that are getting an instance of their own
-    bool shareInstances = true, regroupPending = false, gapless = true;
+    bool shareInstances = true, regroupPending = false, gapless = true, spillover = true, autoArrange = true;
     std::vector<std::vector<LoadItem>> toPrepare;   // presets whose instances are being loaded in the background
     bool preparing = false;
     std::map<String, MemoryBlock> defaultStates;   // plugin id -> state of a fresh instance
@@ -328,6 +364,9 @@ private:
     int generation = 0;
     int pendingLoads = 0;
     bool dirty = false;
+    bool metInPreset = false;
+    mutable bool hasPresetMet = false;
+    mutable Metronome::Settings presetMet;   // what the preset was loaded / last saved with
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (ChainEngine)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChainEngine)

@@ -1,6 +1,7 @@
 #pragma once
 #include "Common.h"
 #include "UI/Widgets.h"
+#include "UI/Tone3000Panel.h"
 
 /** Picks the file a built-in block plays: NAM captures (.nam) or cabinet IRs (.wav) from a folder of your own -
     e.g. captures downloaded from TONE3000 - grouped by sub-folder, with a search box. */
@@ -28,14 +29,17 @@ private:
     void rescan();
     void filter();
     void layoutRows();
+    void setOnline (bool);
 
     Kind kind = Kind::nam;
     File current;
+    bool online = false;
+    Tone3000Panel onlinePanel;   // TONE3000: browse and download inside the app
     Array<File> files;
     bool truncated = false;
 
     TextEditor search;
-    BarButton folderButton { "CHANGE FOLDER" }, fileButton { "OPEN FILE" }, webButton { "TONE3000" };
+    BarButton folderButton { "CHANGE FOLDER" }, fileButton { "OPEN FILE" }, webButton { "TONE3000", true };
     Viewport view;
     Component holder;
     OwnedArray<Row> rows;

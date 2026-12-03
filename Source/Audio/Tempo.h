@@ -4,7 +4,7 @@
 /** The tempo the hosted plugins see (tempo-synced delays, modulation).
 
     Sources, newest wins: MIDI clock from a controller (e.g. the Live Logic's internal clock, which has its own tap
-    switch), tapping TEMPO on screen, or the value saved with the preset. Every module gets the same play head
+    switch), TAP in the metronome panel, a preset that stores the metronome, or the DAW (plugin version). Every module gets the same play head
     (see SlotProcessor::processBlock), so all plugins share one tempo. */
 class Tempo final : public AudioPlayHead
 {
@@ -16,6 +16,8 @@ public:
     }
 
     double getBpm() const noexcept              { return bpm.load(); }
+    /** Position on the shared beat grid (quarter notes since start). */
+    double getPpq() const noexcept              { return ppq.load(); }
     void setBpm (double b)                      { bpm = jlimit (30.0, 300.0, b); }
     bool isFromMidiClock() const noexcept       { return Time::getMillisecondCounter() - lastClockMs.load() < 1500; }
 

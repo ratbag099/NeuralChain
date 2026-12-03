@@ -1,5 +1,8 @@
 #pragma once
 #include "Common.h"
+#include "Audio/Looper.h"
+#include "Audio/Metronome.h"
+#include "Audio/Recorder.h"
 #include "Audio/Tempo.h"
 #include "Audio/Tuner.h"
 
@@ -50,8 +53,15 @@ public:
     // AudioProcessor
     const String getName() const override                  { return kind == Kind::input ? "Input" : (kind == Kind::master ? "Master" : "Level"); }
 
-    void prepareToPlay (double sampleRate, int) override
+    void prepareToPlay (double sampleRate, int blockSize) override
     {
+        if (kind == Kind::master)
+        {
+            Metronome::get().prepare (blockSize);
+            Looper::get().prepare (sampleRate, blockSize);
+            Recorder::get().prepare (sampleRate);
+        }
+
         lastGain = muted.load() ? 0.0f : 1.0f;
         envelope = 0.0f;
         gateGain = 1.0f;
@@ -92,8 +102,13 @@ public:
         if (kind == Kind::input && feedsTuner && numCh > 0)
             Tuner::get().push (buffer.getReadPointer (0), n, sr);
 
+        double ppqStart = 0.0, ppqEnd = 0.0;
         if (kind == Kind::master)
+        {
+            ppqStart = Tempo::get().getPpq();
             Tempo::get().advance (n, sr);
+            ppqEnd = Tempo::get().getPpq();
+        }
 
         if (kind == Kind::input && gateEnabled.load())
             applyGate (buffer);
@@ -125,6 +140,16 @@ public:
         }
         lastGain = target;
         lastGainOut = target;
+
+        // after the master level: the looper (records the output, adds the loop), the recorder (output + loop),
+        // then the metronome click (its own level; not recorded). Silent while the output is muted.
+        if (kind == Kind::master)
+        {
+            const bool audible = ! muted.load();
+            Looper::get().process (buffer, audible);
+            Recorder::get().process (buffer);
+            Metronome::get().process (buffer, ppqStart, ppqEnd, sr, audible);
+        }
 
         for (int c = 0; c < jmin (2, numCh); ++c)
         {

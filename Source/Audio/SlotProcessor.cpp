@@ -129,6 +129,10 @@ void SlotProcessor::reisolate()
 
 AudioProcessorParameter* SlotProcessor::bound (const String& attr) const
 {
+    // a whole-section pedal has no switch of its own ("Active" alone): it is switched like a core module
+    if (attr.isEmpty() || attr == "Active")
+        return nullptr;
+
     const auto* r = guest ? host : this;
     return r != nullptr && r->binding != nullptr ? r->binding->find (attr) : nullptr;
 }

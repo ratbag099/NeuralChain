@@ -140,6 +140,9 @@ String ModuleSpec::title() const
     if (label.isNotEmpty())
         return label;
 
+    if (isWholeSection())
+        return ModuleTypes::humanise (sectionTag.upToLastOccurrenceOf ("Parameters", false, false));
+
     if (ModuleTypes::isPedal (role))
         return ModuleTypes::humanise (effectTag);
 

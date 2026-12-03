@@ -1,5 +1,7 @@
 #include "Audio/ChainEngine.h"
+#include "Audio/ClickProcessor.h"
 #include "Audio/Tempo.h"
+#include "Settings/AppSettings.h"
 #include "Settings/CrashHandler.h"
 #include "Modules/NdspModel.h"
 #include "Native/NativeBlocks.h"
@@ -103,10 +105,15 @@ ChainEngine::ChainEngine (AudioPluginFormatManager& fm, AudioDeviceManager& dm)
             fadeNodes[side][(size_t) p] = addStage (StageProcessor::Kind::gain, fades[side][(size_t) p]);
             fades[side][(size_t) p]->setRampSeconds (0.030f);
             fades[side][(size_t) p]->setMuted (side != 0);
+
+            // the guitar into each side (spillover shuts it for the old preset and lets its tails ring out)
+            feedNodes[side][(size_t) p] = addStage (StageProcessor::Kind::gain, feeds[side][(size_t) p]);
+            feeds[side][(size_t) p]->setRampSeconds (0.030f);
         }
     }
 
     masterNode = addStage (StageProcessor::Kind::master, masterProc);
+    clickNode = graph.addNode (std::make_unique<ClickProcessor>());
 
     inputs[0]->setFeedsTuner (true);
     inputs[1]->setInputMode (StageProcessor::right);   // INPUT 2 = second input of the interface
@@ -117,10 +124,12 @@ ChainEngine::ChainEngine (AudioPluginFormatManager& fm, AudioDeviceManager& dm)
 
     player.setProcessor (&graph);
     deviceManager.addAudioCallback (&player);
+    deviceManager.addChangeListener (this);
 }
 
 ChainEngine::~ChainEngine()
 {
+    deviceManager.removeChangeListener (this);
     ++generation;
     deviceManager.removeAudioCallback (&player);
     player.setProcessor (nullptr);
@@ -366,7 +375,8 @@ void ChainEngine::connectChain (const std::vector<Block>& set, int side)
             continue;
 
         const auto lane = laneIn (set, p);
-        std::vector<Node::Ptr> prev { inputNodes[(size_t) p] };
+        connect ({ inputNodes[(size_t) p] }, feedNodes[(size_t) side][(size_t) p]);
+        std::vector<Node::Ptr> prev { feedNodes[(size_t) side][(size_t) p] };
 
         for (int col = 0; col < numCols; ++col)
         {
@@ -430,6 +440,64 @@ void ChainEngine::rebuildConnections()
     }
 
     connect (masterNode, ioOutNode);
+
+    // metronome click on its own output pair, if the interface has it (otherwise the master mixes it in)
+    connect (masterNode, clickNode);
+    // (the graph sees only the enabled outputs, packed: its channel index = enabled outputs below that output)
+    const int pair = Metronome::get().getOutputPair();
+    bool routed = false;
+    if (auto* device = deviceManager.getCurrentAudioDevice(); device != nullptr && pair > 0)
+    {
+        const auto active = device->getActiveOutputChannels();
+        if (active[pair * 2] && active[pair * 2 + 1])
+        {
+            int dense = 0;
+            for (int ch = 0; ch < pair * 2; ++ch)
+                dense += active[ch] ? 1 : 0;
+
+            routed = graph.addConnection ({ { clickNode->nodeID, 0 }, { ioOutNode->nodeID, dense } }, UpdateKind::async)
+                  && graph.addConnection ({ { clickNode->nodeID, 1 }, { ioOutNode->nodeID, dense + 1 } }, UpdateKind::async);
+        }
+    }
+    Metronome::get().setRoutedSeparately (routed);
+}
+
+int ChainEngine::getNumOutputChannels() const
+{
+    if (auto* device = deviceManager.getCurrentAudioDevice())
+        return device->getOutputChannelNames().size();
+    return 2;
+}
+
+void ChainEngine::setClickOutput (int pair)
+{
+    Metronome::get().setOutputPair (pair);
+    AppSettings::get().setValue ("metOutput", Metronome::get().getOutputPair());
+    pair = Metronome::get().getOutputPair();
+
+    // switch on that pair of outputs on the interface (the main pair stays on)
+    if (auto* device = deviceManager.getCurrentAudioDevice(); device != nullptr && pair > 0
+        && pair * 2 + 1 < device->getOutputChannelNames().size())
+    {
+        auto setup = deviceManager.getAudioDeviceSetup();
+        if (! setup.outputChannels[pair * 2] || ! setup.outputChannels[pair * 2 + 1])
+        {
+            setup.useDefaultOutputChannels = false;
+            setup.outputChannels.setBit (pair * 2);
+            setup.outputChannels.setBit (pair * 2 + 1);
+            const auto error = deviceManager.setAudioDeviceSetup (setup, true);
+            if (error.isNotEmpty() && onMessage)
+                onMessage ("Could not enable the click outputs: " + error);
+        }
+    }
+
+    rebuildConnections();
+}
+
+void ChainEngine::changeListenerCallback (ChangeBroadcaster* source)
+{
+    if (source == &deviceManager)
+        rebuildConnections();   // the number of outputs may have changed
 }
 
 void ChainEngine::applyGlobals()
@@ -793,7 +861,133 @@ void ChainEngine::placeModule (const ModuleSpec& spec, CellPos pos, std::functio
 
         if (then)
             then (b.proc);
+
+        // blocks of one plugin placed in an order it cannot share: put them in its order (after the caller is done)
+        WeakReference<ChainEngine> weak (this);
+        const int path = b.pos.path, gen2 = generation;
+        MessageManager::callAsync ([weak, path, gen2]
+        {
+            if (auto* self = weak.get(); self != nullptr && self->generation == gen2 && ! self->isLoading())
+                self->arrangeForSharing (path);
+        });
     });
+}
+
+bool ChainEngine::arrangeForSharing (int path)
+{
+    if (! shareInstances || ! autoArrange)
+        return false;
+
+    // the same runs the sharing uses: the lane splits a row into before / branch A / branch B / after
+    const auto lane = getLane (path);
+    struct Run { int row, from, to; };
+    std::vector<Run> runs;
+    if (lane.active)
+        runs = { { 0, 0, lane.from - 1 }, { 0, lane.from, lane.to }, { 1, lane.from, lane.to }, { 0, lane.to + 1, numCols - 1 } };
+    else
+        runs = { { 0, 0, numCols - 1 } };
+
+    StringArray moved;
+    String pluginName;
+
+    for (auto& run : runs)
+    {
+        std::vector<Block*> order;
+        for (int c = run.from; c <= run.to; ++c)
+            for (auto& b : blocks)
+                if (b.pos == CellPos { path, run.row, c })
+                    order.push_back (&b);
+
+        auto pluginOf = [] (const Block* b) { return b->proc->getSpec().plugin.fileOrIdentifier; };
+
+        for (size_t i = 0; i < order.size();)
+        {
+            const auto& spec = order[i]->proc->getSpec();
+            if (spec.isNative())
+            {
+                ++i;
+                continue;
+            }
+
+            // a stretch of neighbouring blocks of one plugin with no gain between them
+            size_t j = i;
+            while (j + 1 < order.size() && pluginOf (order[j + 1]) == pluginOf (order[i])
+                   && std::abs (order[j]->proc->getOutputGainDb()) <= 0.01f && std::abs (order[j + 1]->proc->getInputGainDb()) <= 0.01f)
+                ++j;
+
+            if (j > i)
+            {
+                XmlElement* model = nullptr;
+                for (size_t k = i; k <= j && model == nullptr; ++k)
+                    model = order[k]->proc->getModel();
+
+                std::vector<std::pair<int, Block*>> ranked;
+                bool known = model != nullptr;
+                for (size_t k = i; k <= j && known; ++k)
+                {
+                    const int r = NdspModel::signalRank (*model, order[k]->proc->getSpec());
+                    known = r >= 0;
+                    ranked.push_back ({ r, order[k] });
+                }
+
+                auto inOrder = [] (const std::vector<std::pair<int, Block*>>& v)
+                {
+                    for (size_t k = 1; k < v.size(); ++k)
+                    {
+                        const auto role = v[k].second->proc->getSpec().role;
+                        if (v[k].first < v[k - 1].first || (v[k].first == v[k - 1].first && role != ModuleRole::cab && role != ModuleRole::eq))
+                            return false;
+                    }
+                    return true;
+                };
+
+                if (known && ! inOrder (ranked))
+                {
+                    auto sorted = ranked;
+                    std::stable_sort (sorted.begin(), sorted.end(), [] (auto& a, auto& b) { return a.first < b.first; });
+
+                    if (inOrder (sorted))
+                    {
+                        std::vector<CellPos> cells;
+                        for (auto& r : ranked)
+                            cells.push_back (r.second->pos);
+
+                        std::vector<CellPos> before = cells;
+                        for (size_t k = 0; k < sorted.size(); ++k)
+                            sorted[k].second->pos = cells[k];
+
+                        // the result must still obey the row rules (pre-FX before the amp ...)
+                        std::vector<std::pair<const ModuleSpec*, int>> rowSpecs;
+                        for (auto& b : blocks)
+                            if (b.pos.path == path && b.pos.row == run.row)
+                                rowSpecs.push_back ({ &b.proc->getSpec(), b.pos.col });
+
+                        if (validateRow (rowSpecs).isNotEmpty())
+                        {
+                            for (size_t k = 0; k < ranked.size(); ++k)
+                                ranked[k].second->pos = before[k];
+                        }
+                        else
+                        {
+                            for (auto& r : sorted)
+                                moved.add (r.second->proc->getSpec().title());
+                            pluginName = order[i]->proc->getSpec().sourceName();
+                        }
+                    }
+                }
+            }
+
+            i = j + 1;
+        }
+    }
+
+    if (moved.isEmpty())
+        return false;
+
+    markDirty();
+    structureChanged();
+    notify ("Rearranged " + moved.joinIntoString (", ") + " into " + pluginName + "'s own order so they share one instance");
+    return true;
 }
 
 void ChainEngine::setNativeFile (SlotProcessor* p, const File& f)
@@ -1305,6 +1499,39 @@ bool ChainEngine::handleExpressionCC (int cc, int value)
 }
 
 //==============================================================================
+// Metronome settings stored in the preset
+
+void ChainEngine::setMetronomeInPreset (bool on)
+{
+    if (metInPreset == on)
+        return;
+
+    metInPreset = on;
+    if (on)
+    {
+        presetMet = Metronome::get().getSettings();
+        hasPresetMet = true;
+    }
+    else
+    {
+        hasPresetMet = false;
+        Metronome::get().loadFromSettings();   // back to the global settings
+    }
+
+    markDirty();
+    sendChangeMessage();
+}
+
+bool ChainEngine::loadMetronomeFromPreset()
+{
+    if (! metInPreset || ! hasPresetMet)
+        return false;
+
+    Metronome::get().applySettings (presetMet);
+    return true;
+}
+
+//==============================================================================
 // Files
 
 std::unique_ptr<XmlElement> ChainEngine::createXml() const
@@ -1318,8 +1545,20 @@ std::unique_ptr<XmlElement> ChainEngine::createXml() const
     xml->setAttribute ("gateOn", inputs[0]->isGateEnabled());
     xml->setAttribute ("gateThresholdDb", (double) inputs[0]->getGateThresholdDb());
     xml->setAttribute ("transpose", transpose);
-    xml->setAttribute ("bpm", Tempo::get().getBpm());
     xml->setAttribute ("path2", path2Enabled);
+
+    // the metronome is global; only a preset that asks for it carries its own settings
+    if (metInPreset)
+    {
+        presetMet = Metronome::get().getSettings();
+        hasPresetMet = true;
+        auto* m = xml->createNewChildElement ("Metronome");
+        m->setAttribute ("bpm", presetMet.bpm);
+        m->setAttribute ("beats", presetMet.beats);
+        m->setAttribute ("accent", presetMet.accent);
+        m->setAttribute ("volume", (double) presetMet.volume);
+        m->setAttribute ("sound", presetMet.sound);
+    }
     xml->setAttribute ("scene", currentScene);
     xml->setAttribute ("editScope", editScope == EditScope::thisScene ? "scene" : "all");
     xml->setAttribute ("rigLinked", rigLinked);
@@ -1414,8 +1653,26 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
     path2Enabled = xml.getBoolAttribute ("path2", false);
     editScope = xml.getStringAttribute ("editScope", "scene") == "all" ? EditScope::allScenes : EditScope::thisScene;
     rigLinked = xml.getBoolAttribute ("rigLinked", true);
-    if (xml.hasAttribute ("bpm") && ! Tempo::get().isFromMidiClock())
-        Tempo::get().setBpm (xml.getDoubleAttribute ("bpm", 120.0));
+
+    // metronome: this preset's own settings, or back to the global ones (older presets also stored a "bpm", which is
+    // ignored now: the tempo is global)
+    if (auto* m = xml.getChildByName ("Metronome"))
+    {
+        presetMet.bpm = m->getDoubleAttribute ("bpm", 120.0);
+        presetMet.beats = m->getIntAttribute ("beats", 4);
+        presetMet.accent = m->getBoolAttribute ("accent", true);
+        presetMet.volume = (float) m->getDoubleAttribute ("volume", 0.6);
+        presetMet.sound = m->getIntAttribute ("sound", 0);
+        hasPresetMet = true;
+        metInPreset = true;
+        Metronome::get().applySettings (presetMet);
+    }
+    else
+    {
+        hasPresetMet = false;
+        metInPreset = false;
+        Metronome::get().loadFromSettings();
+    }
 
     for (auto* e : xml.getChildWithTagNameIterator ("Path"))
     {
@@ -1623,6 +1880,7 @@ void ChainEngine::beginLoad()
         for (int p = 0; p < numPaths; ++p)
         {
             fades[(size_t) liveSide][(size_t) p]->setMuted (true);
+            feeds[(size_t) liveSide][(size_t) p]->setMuted (false);
             for (int b = 0; b < 2; ++b)
                 liveLane (p, b)->setGainDb (laneGainSides[(size_t) (1 - liveSide)][(size_t) p][(size_t) b]->getGainDb());
         }
@@ -2222,10 +2480,27 @@ void ChainEngine::promote (int id)
 
 void ChainEngine::startCrossfade()
 {
+    const auto oldSide = (size_t) (1 - liveSide);
+    const bool spill = spillover && ! outgoing.empty();
+
     for (int p = 0; p < numPaths; ++p)
     {
         fades[(size_t) liveSide][(size_t) p]->setMuted (false);
-        fades[(size_t) (1 - liveSide)][(size_t) p]->setMuted (true);
+        feeds[(size_t) liveSide][(size_t) p]->setMuted (false);
+
+        if (spill)
+            feeds[oldSide][(size_t) p]->setMuted (true);    // the old preset stops hearing the guitar, its tails go on
+        else
+            fades[oldSide][(size_t) p]->setMuted (true);
+    }
+
+    if (spill)
+    {
+        for (int p = 0; p < numPaths; ++p)
+            for (int c = 0; c < 2; ++c)
+                fades[oldSide][(size_t) p]->takePeak (c);
+        watchSpillover (generation, 0, 0);
+        return;
     }
 
     // once the old preset has faded out (30 ms ramp + a few audio blocks), its instances become spares
@@ -2235,6 +2510,40 @@ void ChainEngine::startCrossfade()
     {
         if (auto* self = weak.get(); self != nullptr && self->generation == gen)
             self->releaseOutgoing();
+    });
+}
+
+void ChainEngine::watchSpillover (int gen, int ticks, int quietTicks)
+{
+    // every 100 ms: once the old preset has been quiet (below -66 dB) for 400 ms, or after 10 s, fade it and let go
+    WeakReference<ChainEngine> weak (this);
+    Timer::callAfterDelay (100, [weak, gen, ticks, quietTicks]
+    {
+        auto* self = weak.get();
+        if (self == nullptr || self->generation != gen || self->outgoing.empty())
+            return;
+
+        const auto oldSide = (size_t) (1 - self->liveSide);
+        float peak = 0.0f;
+        for (int p = 0; p < numPaths; ++p)
+            for (int c = 0; c < 2; ++c)
+                peak = jmax (peak, self->fades[oldSide][(size_t) p]->takePeak (c));
+
+        const int quiet = peak < 0.0005f ? quietTicks + 1 : 0;
+        if (quiet < 4 && ticks < 100)
+        {
+            self->watchSpillover (gen, ticks + 1, quiet);
+            return;
+        }
+
+        for (int p = 0; p < numPaths; ++p)
+            self->fades[oldSide][(size_t) p]->setMuted (true);
+
+        Timer::callAfterDelay (150, [weak, gen]
+        {
+            if (auto* s = weak.get(); s != nullptr && s->generation == gen)
+                s->releaseOutgoing();
+        });
     });
 }
 

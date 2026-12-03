@@ -18,6 +18,8 @@
       SCENES   A        B        C        D        E   hold: TUNER    MODE (next)
       STOMPS   stomp 1  stomp 2  stomp 3  stomp 4  stomp 5 hold: TUNER MODE (next)
       PRESETS  A        B        C        D        BANK - hold: TUNER BANK +  hold: MODE
+      LOOPER   REC/PLAY/DUB  STOP (hold: CLEAR)  UNDO (hold: REDO)  SAVE LOOP  RECORD (hold: TUNER)  MODE
+    On the controller, holding switch 4 starts / stops the metronome in every mode.
     While the tuner is open any switch closes it. */
 class FootController final : public ChangeBroadcaster,
                              private MidiInputCallback,
@@ -26,7 +28,8 @@ class FootController final : public ChangeBroadcaster,
 {
 public:
     static constexpr int numSwitches = 6;
-    enum class Mode { scenes = 0, stomps, presets };
+    enum class Mode { scenes = 0, stomps, presets, looper };
+    static constexpr int numModes = 4;
 
     struct Config
     {
@@ -71,8 +74,13 @@ public:
     std::function<int()> getCurrentPreset;
     std::function<String (int presetIndex)> getPresetName;
     std::function<void()> onToggleTuner;
+    std::function<void()> onToggleMetronome;      // hold switch 4 on the controller
+    std::function<void()> onSaveLoop, onToggleRecording;   // LOOPER mode
     std::function<bool()> isTunerOpen;
     std::function<void (int sw)> onSwitchMenu;    // long-press of an on-screen switch without a hold action
+
+    /** Plugin version: MIDI from the DAW track (any thread, like a MIDI input). */
+    void handleHostMidi (const MidiMessage& m)    { handleIncomingMidiMessage (nullptr, m); }
 
     // MIDI setup
     Config& getConfig() noexcept                  { return config; }

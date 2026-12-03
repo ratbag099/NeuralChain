@@ -55,7 +55,7 @@ private:
     FootController::SwitchInfo info;
 };
 
-/** Bottom of the screen: footswitch mode, tempo, master level, the drawers and the six footswitches. */
+/** Bottom of the screen: footswitch mode, metronome, master level, the drawers and the six footswitches. */
 class FooterBar final : public Component,
                         private ChangeListener,
                         private Timer
@@ -70,7 +70,7 @@ public:
     void setActiveDrawer (int drawerOrMinusOne);
 
     std::function<void (int)> onDrawer;
-    std::function<void()> onFullscreen, onMaster, onCpu;
+    std::function<void()> onFullscreen, onMaster, onCpu, onMetronome;
 
     void resized() override;
     void paint (Graphics&) override;
@@ -82,8 +82,8 @@ private:
 
     ChainEngine& engine;
     FootController& foot;
-    SegmentedControl modes { { "SCENES", "STOMPS", "PRESETS" } };
-    BarButton tempoButton { "TEMPO 120" };
+    SegmentedControl modes { { "SCENES", "STOMPS", "PRESETS", "LOOPER" } };
+    BarButton clickButton { "CLICK 120", true }, clickMenuButton { {} };   // metronome start / stop + its settings
     OwnedArray<BarButton> drawerButtons;
     BarButton fullscreenButton { {} };
     OwnedArray<FootswitchButton> switches;

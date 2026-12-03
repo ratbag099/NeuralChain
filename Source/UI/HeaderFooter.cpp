@@ -216,14 +216,20 @@ void FootswitchButton::mouseUp (const MouseEvent&)
 //==============================================================================
 FooterBar::FooterBar (ChainEngine& e, FootController& f) : engine (e), foot (f)
 {
-    modes.setFontSize (16.0f);
+    modes.setFontSize (15.0f);
     modes.setSelected ((int) foot.getMode());
     modes.onChange = [this] (int i) { foot.setMode ((FootController::Mode) i); };
     addAndMakeVisible (modes);
 
-    tempoButton.setFontSize (16.0f);
-    tempoButton.onClick = [this] { Tempo::get().tap(); timerCallback(); };
-    addAndMakeVisible (tempoButton);
+    // metronome: tap = start / stop (flashes on the beat), the button next to it = settings
+    clickButton.setFontSize (15.0f);
+    clickButton.setClickingTogglesState (false);
+    clickButton.onClick = [this] { Metronome::get().toggle(); timerCallback(); };
+    addAndMakeVisible (clickButton);
+
+    clickMenuButton.setIcon (Icons::menu);
+    clickMenuButton.onClick = [this] { if (onMetronome) onMetronome(); };
+    addAndMakeVisible (clickMenuButton);
 
     for (auto* n : { "PRESETS", "PLUGINS", "MIDI", "AUDIO" })
     {
@@ -270,10 +276,17 @@ void FooterBar::timerCallback()
     for (auto* s : switches)
         s->update();
 
-    const auto t = "TEMPO " + String (Tempo::get().getBpm(), Tempo::get().getBpm() == std::round (Tempo::get().getBpm()) ? 0 : 1)
-                 + (Tempo::get().isFromMidiClock() ? " MIDI" : "");
-    if (t != tempoButton.getButtonText())
-        tempoButton.setButtonText (t);
+    const auto bpm = Tempo::get().getBpm();
+    const auto t = "CLICK " + String (bpm, bpm == std::round (bpm) ? 0 : 1) + (Tempo::get().isFromMidiClock() ? " MIDI" : "");
+    if (t != clickButton.getButtonText())
+        clickButton.setButtonText (t);
+
+    auto& met = Metronome::get();
+    const bool running = met.isRunning();
+    const bool beat = running && Time::getMillisecondCounter() - met.getLastBeatMs() < 110;
+    if (clickButton.getToggleState() != running)
+        clickButton.setToggleState (running, dontSendNotification);
+    clickButton.setFilled (beat);
 
     bool changed = false;
     for (int c = 0; c < 2; ++c)
@@ -299,15 +312,17 @@ void FooterBar::resized()
     auto top = r.removeFromTop (52);
     r.removeFromTop (10);
 
-    modes.setBounds (top.removeFromLeft (330).withSizeKeepingCentre (330, 52));
+    modes.setBounds (top.removeFromLeft (334).withSizeKeepingCentre (334, 52));
     top.removeFromLeft (10);
-    tempoButton.setBounds (top.removeFromLeft (132).withSizeKeepingCentre (132, 48));
+    clickButton.setBounds (top.removeFromLeft (112).withSizeKeepingCentre (112, 48));
+    top.removeFromLeft (4);
+    clickMenuButton.setBounds (top.removeFromLeft (40).withSizeKeepingCentre (40, 48));
 
     fullscreenButton.setBounds (top.removeFromRight (52));
     top.removeFromRight (8);
     for (int i = drawerButtons.size(); --i >= 0;)
     {
-        const int w = i == 2 ? 70 : (i == 3 ? 84 : 104);
+        const int w = i == 2 ? 66 : (i == 3 ? 80 : 92);
         drawerButtons[i]->setBounds (top.removeFromRight (w));
         top.removeFromRight (8);
     }

@@ -588,7 +588,7 @@ void MidiPanel::paint (Graphics& g)
 
 //==============================================================================
 AudioPanel::AudioPanel (AudioDeviceManager& dm, ChainEngine& e)
-    : engine (e), selector (dm, 0, 2, 0, 2, false, false, false, false)
+    : engine (e), selector (dm, 0, 2, 0, 8, false, false, false, false)   // up to 8 outputs: metronome on its own pair
 {
     addAndMakeVisible (selector);
 
@@ -640,23 +640,39 @@ AudioPanel::AudioPanel (AudioDeviceManager& dm, ChainEngine& e)
                        },
                        [] (double v) { const int n = roundToInt (v); return n == 0 ? String ("none") : String (n) + " kept loaded"; });
 
-    for (auto* b : { &shareButton, &gaplessButton })
+    for (auto* b : { &shareButton, &gaplessButton, &spillButton, &arrangeButton })
     {
         b->setFontSize (14.0f);
         addAndMakeVisible (*b);
     }
+    arrangeButton.setToggleState (engine.isAutoArrange(), dontSendNotification);
+    arrangeButton.setEnabled (engine.isSharingInstances());
+    arrangeButton.onClick = [this]
+    {
+        engine.setAutoArrange (arrangeButton.getToggleState());
+        AppSettings::get().setValue ("autoArrange", arrangeButton.getToggleState());
+    };
+    spillButton.setToggleState (engine.isSpillover(), dontSendNotification);
+    spillButton.onClick = [this]
+    {
+        engine.setSpillover (spillButton.getToggleState());
+        AppSettings::get().setValue ("spillover", spillButton.getToggleState());
+    };
     shareButton.setToggleState (engine.isSharingInstances(), dontSendNotification);
     shareButton.onClick = [this]
     {
         engine.setShareInstances (shareButton.getToggleState());
         AppSettings::get().setValue ("shareInstances", shareButton.getToggleState());
+        arrangeButton.setEnabled (shareButton.getToggleState());
     };
     gaplessButton.setToggleState (engine.isGapless(), dontSendNotification);
     gaplessButton.onClick = [this]
     {
         engine.setGapless (gaplessButton.getToggleState());
         AppSettings::get().setValue ("gapless", gaplessButton.getToggleState());
+        spillButton.setEnabled (gaplessButton.getToggleState());
     };
+    spillButton.setEnabled (engine.isGapless());
     startTimerHz (5);
 }
 
@@ -671,25 +687,30 @@ void AudioPanel::resized()
     auto r = getLocalBounds();
     selector.setBounds (r.removeFromLeft (jmin (600, getWidth() / 2)));
     r.removeFromLeft (24);
-    r.removeFromTop (34);
+    r.removeFromTop (28);
     inputMode.setBounds (r.removeFromTop (48).removeFromLeft (420));
-    r.removeFromTop (14);
+    r.removeFromTop (10);
     auto row = r.removeFromTop (64);
     inGain->setBounds (row.removeFromLeft (220));
     path2Gain->setBounds (row.removeFromLeft (240));
-    r.removeFromTop (10);
+    r.removeFromTop (4);
     row = r.removeFromTop (64);
     pan1->setBounds (row.removeFromLeft (220));
     pan2->setBounds (row.removeFromLeft (240));
-    r.removeFromTop (10);
+    r.removeFromTop (4);
     row = r.removeFromTop (64);
     refPitch->setBounds (row.removeFromLeft (220));
     sparesKnob->setBounds (row.removeFromLeft (260));
-    r.removeFromTop (14);
-    row = r.removeFromTop (48);
+    r.removeFromTop (10);
+    row = r.removeFromTop (40);
     shareButton.setBounds (row.removeFromLeft (230));
     row.removeFromLeft (12);
     gaplessButton.setBounds (row.removeFromLeft (300));
+    r.removeFromTop (8);
+    row = r.removeFromTop (40);
+    arrangeButton.setBounds (row.removeFromLeft (230));
+    row.removeFromLeft (12);
+    spillButton.setBounds (row.removeFromLeft (300));
 }
 
 void AudioPanel::paint (Graphics& g)

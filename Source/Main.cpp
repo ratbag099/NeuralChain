@@ -1,6 +1,8 @@
 #include "Common.h"
 #include "Settings/AppSettings.h"
 #include "Plugins/ScanWorker.h"
+#include "Plugins/RemoteHost.h"
+#include "Native/NativeBlocks.h"
 #include "Settings/CrashHandler.h"
 #include "Settings/Logging.h"
 #include "Settings/SessionMonitor.h"
@@ -14,7 +16,8 @@ public:
     // The plugin-scan worker is a second copy of this exe, so it must be allowed to run next to the main one.
     bool moreThanOneInstanceAllowed() override
     {
-        return ScanWorker::isWorkerCommandLine (JUCEApplicationBase::getCommandLineParameters());
+        const auto cmd = JUCEApplicationBase::getCommandLineParameters();
+        return ScanWorker::isWorkerCommandLine (cmd) || RemoteHost::isWorkerCommandLine (cmd);
     }
 
     void initialise (const String& commandLine) override
@@ -29,6 +32,20 @@ public:
             {
                 setApplicationReturnValue (ScanWorker::run (commandLine));
                 quit();
+            });
+            return;
+        }
+
+        if (RemoteHost::isWorkerCommandLine (commandLine))
+        {
+            // Helper mode: hosts one plugin for the main app (plugins in separate processes). If the plugin crashes,
+            // only this process goes.
+            workerMode = true;
+            CrashHandler::installSilentWorkerMode();
+            RemoteHost::startWorker (commandLine, [] (AudioPluginFormatManager& f)
+            {
+                f.addFormat (new VST3PluginFormat());
+                f.addFormat (new NativeFormat());
             });
             return;
         }
@@ -51,7 +68,10 @@ public:
     void shutdown() override
     {
         if (workerMode)
+        {
+            RemoteHost::stopWorker();
             return;   // must not touch the main app's lock file, settings or log
+        }
 
         mainWindow = nullptr;
         Logger::writeToLog ("Clean shutdown.");
