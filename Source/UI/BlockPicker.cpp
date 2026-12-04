@@ -173,7 +173,8 @@ void BlockPicker::show (CellPos c, SlotProcessor* cur)
     all.clear();
     for (auto role : { ModuleRole::amp, ModuleRole::cab, ModuleRole::eq, ModuleRole::pre, ModuleRole::post })
         for (auto& e : catalog.forRole (role))
-            all.push_back (e);
+            if (! e.hidden)
+                all.push_back (e);
 
     std::map<String, Category> cats;
     for (auto& e : all)
@@ -295,8 +296,15 @@ void BlockPicker::rebuildCards()
         cardHolder.addAndMakeVisible (card);
     }
 
-    // usable ones first
-    std::stable_sort (cards.begin(), cards.end(), [] (Card* a, Card* b) { return a->enabled > b->enabled; });
+    // A to Z by name (then plugin), the usable ones first
+    std::stable_sort (cards.begin(), cards.end(), [] (Card* a, Card* b)
+    {
+        if (a->enabled != b->enabled)
+            return a->enabled;
+        if (const int t = a->title.compareNatural (b->title); t != 0)
+            return t < 0;
+        return a->source.compareNatural (b->source) < 0;
+    });
     resized();
     repaint();
 }

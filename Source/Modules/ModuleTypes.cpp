@@ -64,6 +64,8 @@ namespace ModuleTypes
     {
         if (type.isEmpty())
             return {};
+        if (type == "eq")
+            return "EQ";
         return type.substring (0, 1).toUpperCase() + type.substring (1);
     }
 

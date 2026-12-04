@@ -151,7 +151,7 @@ public:
             const bool audible = ! muted.load();
             LevelMatch::get().process (buffer);
             OutputEq::get().process (buffer);
-            Looper::get().process (buffer, audible);
+            Looper::get().process (buffer, audible, ppqStart);
             Recorder::get().process (buffer);
             Metronome::get().process (buffer, ppqStart, ppqEnd, sr, audible);
         }

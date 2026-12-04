@@ -36,6 +36,7 @@ String NativeBlock::identifierFor (Kind k)
         case Kind::ir:      return "native:ir";
         case Kind::volume:  return "native:volume";
         case Kind::utility: return "native:utility";
+        case Kind::eq:      return "native:eq";
         case Kind::nam:     break;
     }
     return "native:nam";
@@ -43,7 +44,7 @@ String NativeBlock::identifierFor (Kind k)
 
 std::optional<NativeBlock::Kind> NativeBlock::kindFor (const String& id)
 {
-    for (auto k : { Kind::nam, Kind::ir, Kind::volume, Kind::utility })
+    for (auto k : { Kind::nam, Kind::ir, Kind::volume, Kind::utility, Kind::eq })
         if (id == identifierFor (k))
             return k;
     return std::nullopt;
@@ -52,10 +53,14 @@ std::optional<NativeBlock::Kind> NativeBlock::kindFor (const String& id)
 PluginDescription NativeBlock::describe (Kind k)
 {
     PluginDescription d;
-    d.name = k == Kind::nam ? "NAM" : (k == Kind::ir ? "IR Loader" : (k == Kind::volume ? "Volume" : "Utility"));
-    d.descriptiveName = k == Kind::nam ? "Neural Amp Modeler capture player"
-                      : (k == Kind::ir ? "Cabinet impulse response"
-                      : (k == Kind::volume ? "Volume pedal" : "Gain, balance, width, mono, phase"));
+    switch (k)
+    {
+        case Kind::nam:     d.name = "NAM";            d.descriptiveName = "Neural Amp Modeler capture player"; break;
+        case Kind::ir:      d.name = "IR Loader";      d.descriptiveName = "Cabinet impulse response"; break;
+        case Kind::volume:  d.name = "Volume";         d.descriptiveName = "Volume pedal"; break;
+        case Kind::utility: d.name = "Utility";        d.descriptiveName = "Gain, balance, width, mono, phase"; break;
+        case Kind::eq:      d.name = "NeuralChain EQ"; d.descriptiveName = "Low cut, bass, two mids, treble, high cut"; break;
+    }
     d.pluginFormatName = "NeuralChain";
     d.category = "Effect";
     d.manufacturerName = "NeuralChain";
@@ -524,6 +529,108 @@ void UtilityBlock::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 }
 
 //==============================================================================
+EqBlock::EqBlock() : NativeBlock (Kind::eq)
+{
+    lowCut    = addFreq ("lowCut", "Low Cut", 20.0f, 400.0f, 20.0f, "Off");
+    bass      = addDb ("bass", "Bass", -12.0f, 12.0f, 0.0f);
+    lowMid    = addDb ("lowMid", "Low Mid", -12.0f, 12.0f, 0.0f);
+    lowMidHz  = addFreq ("lowMidFreq", "Low Mid Freq", 100.0f, 1000.0f, 400.0f, {});
+    highMid   = addDb ("highMid", "High Mid", -12.0f, 12.0f, 0.0f);
+    highMidHz = addFreq ("highMidFreq", "High Mid Freq", 800.0f, 8000.0f, 2500.0f, {});
+    treble    = addDb ("treble", "Treble", -12.0f, 12.0f, 0.0f);
+    highCut   = addFreq ("highCut", "High Cut", 2000.0f, 20000.0f, 20000.0f, "Off");
+    level     = addDb ("level", "Level", -12.0f, 12.0f, 0.0f);
+    setStatus ("Low cut, bass, low / high mid, treble, high cut");
+}
+
+AudioParameterFloat* EqBlock::addFreq (const String& id, const String& name, float min, float max, float def, const String& offText)
+{
+    NormalisableRange<float> range (min, max, 1.0f);
+    range.setSkewForCentre (std::sqrt (min * max));   // even steps per octave on the knob
+
+    auto text = [offText, min, max] (float v, int)
+    {
+        if (offText.isNotEmpty() && ((min < 100.0f && v <= min + 0.5f) || (min >= 100.0f && v >= max - 0.5f)))
+            return offText;
+        return formatHz (v);
+    };
+
+    auto p = std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, range, def,
+                                                    AudioParameterFloatAttributes().withStringFromValueFunction (text));
+    auto* raw = p.get();
+    addHostedParameter (std::unique_ptr<HostedParameter> (p.release()));
+    return raw;
+}
+
+EqBlock::Values EqBlock::current() const
+{
+    Values v;
+    v.lowCut = lowCut->get();       v.bass = bass->get();
+    v.lowMid = lowMid->get();       v.lowMidHz = lowMidHz->get();
+    v.highMid = highMid->get();     v.highMidHz = highMidHz->get();
+    v.treble = treble->get();       v.highCut = highCut->get();
+    return v;
+}
+
+std::array<std::pair<IIRCoefficients, bool>, EqBlock::numBands> EqBlock::coefficientsFor (const Values& v, double rate)
+{
+    const double nyq = rate * 0.45;
+    auto gain = [] (float db) { return Decibels::decibelsToGain (db); };
+    auto flat = [] (float db) { return std::abs (db) > 0.05f; };
+
+    return { std::make_pair (IIRCoefficients::makeHighPass (rate, jlimit (10.0, nyq, (double) v.lowCut), 0.707), v.lowCut > 20.5f),
+             std::make_pair (IIRCoefficients::makeLowShelf (rate, 100.0, 0.7, gain (v.bass)), flat (v.bass)),
+             std::make_pair (IIRCoefficients::makePeakFilter (rate, jlimit (20.0, nyq, (double) v.lowMidHz), 0.9, gain (v.lowMid)), flat (v.lowMid)),
+             std::make_pair (IIRCoefficients::makePeakFilter (rate, jlimit (20.0, nyq, (double) v.highMidHz), 0.9, gain (v.highMid)), flat (v.highMid)),
+             std::make_pair (IIRCoefficients::makeHighShelf (rate, jmin (5000.0, nyq), 0.7, gain (v.treble)), flat (v.treble)),
+             std::make_pair (IIRCoefficients::makeLowPass (rate, jlimit (100.0, nyq, (double) v.highCut), 0.707),
+                             v.highCut < 19999.5f && v.highCut < nyq) };
+}
+
+void EqBlock::prepareToPlay (double sampleRate, int)
+{
+    sr = sampleRate > 0.0 ? sampleRate : 48000.0;
+    hasApplied = false;
+    for (auto& band : filters)
+        for (auto& f : band)
+            f.reset();
+    lastLevel = Decibels::decibelsToGain (level->get());
+}
+
+void EqBlock::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
+{
+    const auto v = current();
+    if (! hasApplied || ! (v == applied))
+    {
+        const auto coefs = coefficientsFor (v, sr);
+        for (int b = 0; b < numBands; ++b)
+        {
+            const bool was = active[(size_t) b];
+            active[(size_t) b] = coefs[(size_t) b].second;
+            for (auto& f : filters[(size_t) b])
+            {
+                f.setCoefficients (coefs[(size_t) b].first);
+                if (! was)
+                    f.reset();      // a band that was flat starts from silence, not from old state
+            }
+        }
+        applied = v;
+        hasApplied = true;
+    }
+
+    const int numCh = jmin (2, buffer.getNumChannels()), n = buffer.getNumSamples();
+    for (int b = 0; b < numBands; ++b)
+        if (active[(size_t) b])
+            for (int c = 0; c < numCh; ++c)
+                filters[(size_t) b][(size_t) c].processSamples (buffer.getWritePointer (c), n);
+
+    const float g = Decibels::decibelsToGain (level->get());
+    for (int c = 0; c < numCh; ++c)
+        buffer.applyGainRamp (c, 0, n, lastLevel, g);
+    lastLevel = g;
+}
+
+//==============================================================================
 void NativeFormat::findAllTypesForFile (OwnedArray<PluginDescription>& results, const String& id)
 {
     if (auto k = NativeBlock::kindFor (id))
@@ -537,6 +644,7 @@ void NativeFormat::createPluginInstance (const PluginDescription& d, double, int
     else if (k == NativeBlock::Kind::ir)      callback (std::make_unique<IrBlock>(), {});
     else if (k == NativeBlock::Kind::volume)  callback (std::make_unique<VolumeBlock>(), {});
     else if (k == NativeBlock::Kind::utility) callback (std::make_unique<UtilityBlock>(), {});
+    else if (k == NativeBlock::Kind::eq)      callback (std::make_unique<EqBlock>(), {});
     else
         callback (nullptr, "Unknown built-in block: " + d.fileOrIdentifier);
 }

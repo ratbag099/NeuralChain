@@ -6,7 +6,7 @@
 /** Line icons (24 x 24 view box, stroked) and the small flat controls shared by all screens. */
 namespace Icons
 {
-    enum Kind { menu, left, right, plus, power, fullscreen, search, close, tuner, back };
+    enum Kind { menu, left, right, plus, power, fullscreen, search, close, tuner, back, mute };
     const Path& get (Kind);
     /** Icon of a block type: "amp", "cab", "eq" or a canonical effect type ("drive", "delay" ...). */
     const Path& forType (const String& type);

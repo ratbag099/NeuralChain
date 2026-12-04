@@ -10,6 +10,7 @@ public:
     {
         ModuleSpec spec;
         StringArray variants;    // amp: amp variants ("Clean", "Rhythm" ...)
+        bool hidden = false;     // still loads in old presets, but not offered in the block picker (Utility)
     };
 
     /** Message thread. Only plugins that are still in the known-plugin list are used. */

@@ -1,5 +1,12 @@
 #include "UI/StageView.h"
 #include "UI/Widgets.h"
+#include "Audio/Metronome.h"
+#include "Audio/Tempo.h"
+
+namespace
+{
+    constexpr uint32 beatFlashMs = 140;   // the dot of a new beat flashes brighter this long
+}
 
 StageView::StageView (ChainEngine& e, FootController& f) : engine (e), foot (f)
 {
@@ -11,7 +18,8 @@ void StageView::visibilityChanged()
     if (isVisible())
     {
         lastSignature = {};
-        startTimerHz (20);
+        lastMetronome = {};
+        startTimerHz (30);
     }
     else
     {
@@ -57,6 +65,64 @@ void StageView::timerCallback()
         repaint (0, 20, 220, 60);
         repaint (980, 20, 220, 60);
     }
+
+    if (const auto m = metronomeState(); m != lastMetronome)
+    {
+        lastMetronome = m;
+        repaint (metronomeArea);
+    }
+}
+
+String StageView::metronomeState() const
+{
+    auto& met = Metronome::get();
+    const bool running = met.isRunning();
+    const bool flash = running && Time::getMillisecondCounter() - met.getLastBeatMs() < beatFlashMs;
+    String s;
+    s << (running ? 1 : 0) << "|" << met.getBeats() << "|" << (running ? met.getLastBeatInBar() : -1) << "|" << (flash ? 1 : 0)
+      << "|" << (met.getAccent() ? 1 : 0) << "|" << String (Tempo::get().getBpm(), 1);
+    return s;
+}
+
+void StageView::paintMetronome (Graphics& g, Rectangle<float> r)
+{
+    auto& met = Metronome::get();
+    const bool running = met.isRunning();
+    const int beats = met.getBeats();
+    const int current = running ? met.getLastBeatInBar() : -1;
+    const bool flash = running && Time::getMillisecondCounter() - met.getLastBeatMs() < beatFlashMs;
+
+    // one dot per beat of the bar; the beat the click is on is lit, beat 1 in its own colour when accented
+    const float d = 26.0f, gap = 14.0f;
+    const float total = (float) beats * d + (float) (beats - 1) * gap;
+    float x = r.getCentreX() - total * 0.5f;
+    const float y = r.getY() + 8.0f;
+
+    for (int i = 0; i < beats; ++i, x += d + gap)
+    {
+        auto dot = Rectangle<float> (x, y, d, d);
+        const Colour c = (i == 0 && met.getAccent()) ? Theme::warn : Theme::accent;
+
+        if (i == current)
+        {
+            g.setColour (flash ? c.brighter (0.35f) : c);
+            g.fillEllipse (flash ? dot.expanded (3.0f) : dot);
+        }
+        else
+        {
+            g.setColour (running ? c.withAlpha (0.16f) : Theme::divider);
+            g.fillEllipse (dot);
+            g.setColour (running ? c.withAlpha (0.55f) : Theme::outline);
+            g.drawEllipse (dot.reduced (1.5f), 2.5f);
+        }
+    }
+
+    const auto bpm = Tempo::get().getBpm();
+    String text = String (bpm, bpm == std::round (bpm) ? 0 : 1) + " BPM";
+    if (! running)
+        text << String (CharPointer_UTF8 ("  \xc2\xb7  CLICK OFF"));
+    drawFittedLine (g, text, { r.getX(), y + d + 10.0f, r.getWidth(), 26.0f }, Justification::centred,
+                    Theme::font (19.0f, true).withExtraKerningFactor (0.08f), running ? Theme::text2 : Theme::faint);
 }
 
 void StageView::mouseUp (const MouseEvent& e)
@@ -126,6 +192,7 @@ void StageView::paint (Graphics& g)
         drawFittedLine (g, name, { x + 50.0f, r.getY(), tw + 4.0f, r.getHeight() }, Justification::centredLeft, f, Theme::text);
     }
 
+    paintMetronome (g, metronomeArea.toFloat());
     paintChain (g, { 19.0f, 282.0f, 1162.0f, 284.0f });   // between the scene pill and the footswitches
     paintSwitches (g, { 20.0f, 566.0f, 1160.0f, 168.0f });
 

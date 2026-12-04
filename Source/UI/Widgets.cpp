@@ -10,7 +10,7 @@ namespace
 
 const Path& Icons::get (Kind k)
 {
-    static const std::array<Path, 10> paths {
+    static const std::array<Path, 11> paths {
         svg ("M4 7h16M4 12h16M4 17h16"),                         // menu
         svg ("M15 5l-7 7 7 7"),                                   // left
         svg ("M9 5l7 7-7 7"),                                     // right
@@ -20,7 +20,8 @@ const Path& Icons::get (Kind k)
         svg ("M10 17a7 7 0 1 0 0-14a7 7 0 0 0 0 14zM15 15l5 5"),  // search
         svg ("M6 6l12 12M18 6L6 18"),                             // close
         svg ("M12 3v4M4.5 8.5l2.8 2.8M19.5 8.5l-2.8 2.8M12 21a6 6 0 1 0 0-12a6 6 0 0 0 0 12zM12 15l3-3"),   // tuner
-        svg ("M15 5l-7 7 7 7")                                    // back
+        svg ("M15 5l-7 7 7 7"),                                   // back
+        svg ("M3 9h4l5-4v14l-5-4H3zM16 9l5 6M21 9l-5 6")          // mute (speaker with a cross)
     };
     return paths[(size_t) k];
 }

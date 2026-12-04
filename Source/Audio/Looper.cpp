@@ -14,6 +14,27 @@ void Looper::setLockedToTempo (bool on)
     lockToTempo = on;   // saved by the UI (message thread)
 }
 
+void Looper::pressMain()
+{
+    // sync to click with the click off: REC starts it, and the loop starts after one bar of count-in
+    if (syncToClick.load() && getState() == State::empty && waiting.load() == 0 && ! Metronome::get().isRunning())
+    {
+        countInRequested = true;
+        Metronome::get().setRunning (true);
+    }
+    post (cmdMain);
+}
+
+void Looper::arm (Arm what)
+{
+    armed = what;
+    armPpq = jmax (0.0, blockPpq);
+    armTarget = -1.0;
+    armCountIn = what == Arm::record && countInRequested.exchange (false);
+    waiting = (int) what;
+    beatsToStart = 0;
+}
+
 //==============================================================================
 // Folder
 
@@ -98,6 +119,8 @@ void Looper::prepare (double sampleRate, int)
     // a loop recorded at another rate is gone
     state = (int) State::empty;
     loopLength = playPos = recPos = bars = 0;
+    armed = Arm::none;
+    waiting = beatsToStart = 0;
     resetLayers();
     blendRemaining = 0;
     playGain = 0.0f;
@@ -142,7 +165,7 @@ void Looper::closeLoop (int length)
     closeAt = -1;
     resetLayers();
 
-    if (lockToTempo.load())
+    if (locked())
     {
         const double barSamples = sr * 60.0 / jmax (20.0, Tempo::get().getBpm()) * Metronome::get().getBeats();
         bars = jmax (1, (int) std::round (length / barSamples));
@@ -238,13 +261,26 @@ void Looper::handle (int command)
 {
     const auto s = (State) state.load();
 
+    // waiting for the bar line: REC / PLAY / STOP again cancels, CLEAR clears
+    if (armed != Arm::none && (command == cmdMain || command == cmdStop || command == cmdClear))
+    {
+        armed = Arm::none;
+        waiting = 0;
+        beatsToStart = 0;
+        countInRequested = false;
+        if (command != cmdClear)
+            return;
+    }
+
     switch (command)
     {
         case cmdMain:
-            if (s == State::empty)               { recPos = 0; closeAt = -1; state = (int) State::recording; }
+            if (s == State::empty && syncToClick.load())       arm (Arm::record);
+            else if (s == State::empty)                        { recPos = 0; closeAt = -1; state = (int) State::recording; }
+            else if (s == State::stopped && syncToClick.load()) arm (Arm::play);
             else if (s == State::recording)
             {
-                if (lockToTempo.load())
+                if (locked())
                 {
                     closeAt = lockedLength (recPos.load());
                     if (closeAt <= recPos.load())
@@ -263,7 +299,7 @@ void Looper::handle (int command)
         case cmdStop:
             if (s == State::recording)
             {
-                closeLoop (lockToTempo.load() ? jmin (lockedLength (recPos.load()), recPos.load()) : recPos.load());
+                closeLoop (locked() ? jmin (lockedLength (recPos.load()), recPos.load()) : recPos.load());
                 if ((State) state.load() == State::playing) { state = (int) State::stopped; stopping = true; }
             }
             else if (s == State::playing || s == State::overdubbing)
@@ -271,6 +307,10 @@ void Looper::handle (int command)
                 if (s == State::overdubbing) endOverdub();
                 state = (int) State::stopped;
                 stopping = true;   // fades out, then goes back to the top
+            }
+            else if (s == State::stopped && syncToClick.load())
+            {
+                arm (Arm::play);
             }
             else if (s == State::stopped)
             {
@@ -315,11 +355,13 @@ void Looper::handle (int command)
     }
 }
 
-void Looper::process (AudioBuffer<float>& buffer, bool audible)
+void Looper::process (AudioBuffer<float>& buffer, bool audible, double ppqStart)
 {
     const SpinLock::ScopedTryLockType tl (bufferLock);
     if (! tl.isLocked() || capacity == 0)
         return;
+
+    blockPpq = ppqStart;
 
     {
         const auto scope = fifo.read (fifo.getNumReady());
@@ -350,8 +392,64 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible)
     const float gainCoef = 1.0f - std::exp (-1.0f / (float) (0.005 * sr));
     int pos = playPos.load(), rp = recPos.load();
 
+    // sync to click: the sample of this block where the waited-for bar line falls (-1: not in this block)
+    int startAt = -1;
+    if (armed != Arm::none)
+    {
+        const double perSample = Tempo::get().getBpm() / 60.0 / sr;
+        if (ppqStart < 0.0 || perSample <= 0.0)
+        {
+            startAt = 0;
+        }
+        else
+        {
+            const auto& met = Metronome::get();
+            const int perBar = jmax (1, met.getBeats());
+
+            if (armTarget < 0.0)
+            {
+                // bar lines of the click (or of the plain tempo grid when the click is off)
+                const int64 anchor = met.isRunning() ? met.getBarAnchor() : 0;
+                if (anchor >= 0)
+                {
+                    const double from = armPpq + (armCountIn ? 1.0 : 0.0);   // count-in: not the bar the click starts on
+                    const double k = std::ceil (((from - (double) anchor) / perBar) - 1.0e-9);
+                    armTarget = (double) anchor + k * perBar;
+                }
+            }
+
+            if (armTarget >= 0.0)
+            {
+                const double offset = (armTarget - ppqStart) / perSample;
+                if (offset < (double) n)
+                    startAt = jlimit (0, n - 1, (int) std::floor (offset));
+                beatsToStart = jmax (0, (int) std::ceil (armTarget - ppqStart - 1.0e-9));
+            }
+        }
+    }
+
     for (int i = 0; i < n; ++i)
     {
+        if (i == startAt)
+        {
+            // the bar line: the waited-for recording / playback starts on beat 1
+            if (armed == Arm::record)
+            {
+                rp = 0;
+                closeAt = -1;
+                state = (int) State::recording;
+            }
+            else if (armed == Arm::play && loopLength.load() > 0)
+            {
+                pos = 0;
+                stopping = false;
+                state = (int) State::playing;
+            }
+            armed = Arm::none;
+            waiting = 0;
+            beatsToStart = 0;
+        }
+
         const float inL = outL[i];
         const float inR = outR != nullptr ? outR[i] : inL;
         const auto s = (State) state.load (std::memory_order_relaxed);
@@ -520,6 +618,8 @@ String Looper::load (const File& file)
     loopLength = len;
     playPos = recPos = 0;
     bars = 0;
+    armed = Arm::none;
+    waiting = beatsToStart = 0;
     state = (int) State::stopped;
     resetLayers();
     blendRemaining = 0;

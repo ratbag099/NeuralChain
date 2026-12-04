@@ -67,7 +67,7 @@ private:
     void refresh();
     void rebuildLibrary();
 
-    BarButton lockButton { "LOCK TO TEMPO", true };
+    BarButton lockButton { "LOCK TO TEMPO", true }, syncButton { "SYNC TO CLICK", true };
     OwnedArray<BarButton> library;   // the latest saved loops: tap to load
     BarButton mainButton { "REC" }, stopButton { "STOP" }, undoButton { "UNDO" }, redoButton { "REDO" }, clearButton { "CLEAR" };
     LevelBar level;

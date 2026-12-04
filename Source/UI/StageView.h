@@ -7,7 +7,8 @@
 
         CPU ====                 BANK 03 · PRESET B                 OUT ====
                               Petrucci Lead                (huge)
-                              ( o SCENE A )
+                              ( o SCENE A )            o o o o   (metronome: the beat it is on)
+                                                         120 BPM
            [comp] - [drive] - [amp] - [cab] - [eq] - [delay] ...   (switched-off blocks dimmed)
                              \- [amp B] - [cab B] -/               (parallel lane)
         [ 1 SCENE A ][ 2 SCENE B ][ 3 ... ][ 4 ... ][ 5 ... ][ 6 MODE ]   (what the footswitches do now)
@@ -34,9 +35,12 @@ private:
     String signature() const;
     void paintChain (Graphics&, Rectangle<float> area);
     void paintSwitches (Graphics&, Rectangle<float> area);
+    void paintMetronome (Graphics&, Rectangle<float> area);
+    String metronomeState() const;
 
     ChainEngine& engine;
     FootController& foot;
-    String lastSignature;
+    String lastSignature, lastMetronome;
     float shownLevel = 0.0f, shownCpu = 0.0f;
+    const Rectangle<int> metronomeArea { 830, 200, 350, 84 };   // right of the scene pill
 };

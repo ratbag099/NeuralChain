@@ -259,7 +259,16 @@ LooperBox::LooperBox()
         AppSettings::get().setValue ("loopLock", lockButton.getToggleState());
     };
 
-    for (auto* b : { &saveButton, &loadButton, &loopFolderButton, &recordButton, &recFolderButton, &lockButton })
+    // REC / PLAY wait for the click's next bar line (REC with the click off starts it and counts in one bar)
+    syncButton.setToggleState (looper.isSyncedToClick(), dontSendNotification);
+    syncButton.onClick = [this]
+    {
+        Looper::get().setSyncedToClick (syncButton.getToggleState());
+        AppSettings::get().setValue ("loopSync", syncButton.getToggleState());
+        refresh();
+    };
+
+    for (auto* b : { &saveButton, &loadButton, &loopFolderButton, &recordButton, &recFolderButton, &lockButton, &syncButton })
     {
         b->setFontSize (16.0f);
         addAndMakeVisible (*b);
@@ -349,13 +358,29 @@ void LooperBox::refresh()
 
     switch (s)
     {
-        case Looper::State::empty:       statusText = "Empty - REC starts a loop, press again to close it"; break;
+        case Looper::State::empty:       statusText = looper.isSyncedToClick() ? "Empty - REC starts a loop on the next bar of the click"
+                                                                               : "Empty - REC starts a loop, press again to close it"; break;
         case Looper::State::recording:   statusText = "Recording  " + mmss (looper.getRecordedSeconds()) + "  (max " + mmss (Looper::maxSeconds) + ")"; break;
         case Looper::State::playing:     statusText = "Playing  " + mmss (looper.getPositionSeconds()) + " / " + mmss (looper.getLengthSeconds())
                                                       + (looper.getBars() > 0 ? "  (" + String (looper.getBars()) + (looper.getBars() == 1 ? " bar)" : " bars)") : String()); break;
         case Looper::State::overdubbing: statusText = "Overdubbing  " + mmss (looper.getPositionSeconds()) + " / " + mmss (looper.getLengthSeconds()); break;
         case Looper::State::stopped:     statusText = "Stopped  (" + mmss (looper.getLengthSeconds()) + " loop)"; break;
     }
+
+    // sync to click: waiting for the bar line
+    if (const int w = looper.getWaiting(); w != 0)
+    {
+        const int beats = looper.getBeatsToStart();
+        statusText = String (w == 1 ? "Count-in - recording starts" : "Waiting for the bar - plays")
+                   + (beats > 0 ? " in " + String (beats) + (beats == 1 ? " beat" : " beats") : String (" on the next bar"))
+                   + "  (press again to cancel)";
+        mainButton.setButtonText ("CANCEL");
+        mainButton.setFilled (false);
+        stopButton.setButtonText ("CANCEL");
+        stopButton.setEnabled (true);
+    }
+
+    lockButton.setEnabled (! looper.isSyncedToClick());   // sync already makes whole-bar loops
 
     const bool rec = Recorder::get().isRecording();
     recordButton.setToggleState (rec, dontSendNotification);
@@ -396,6 +421,8 @@ void LooperBox::resized()
 
     auto lockRow = r.removeFromTop (44);
     lockButton.setBounds (lockRow.removeFromLeft (220));
+    lockRow.removeFromLeft (10);
+    syncButton.setBounds (lockRow.removeFromLeft (220));
     r.removeFromTop (12);
 
     auto files = r.removeFromTop (52);

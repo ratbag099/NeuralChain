@@ -7,7 +7,7 @@ std::vector<ModuleCatalog::Entry> ModuleCatalog::nativeEntries()
     std::vector<Entry> out;
 
     auto add = [&out] (NativeBlock::Kind kind, ModuleRole role, const String& section, const String& effectTag,
-                       const String& effectType, const String& label)
+                       const String& effectType, const String& label, bool hidden = false)
     {
         Entry e;
         e.spec.plugin = NativeBlock::describe (kind);
@@ -16,6 +16,7 @@ std::vector<ModuleCatalog::Entry> ModuleCatalog::nativeEntries()
         e.spec.effectTag = effectTag;
         e.spec.effectType = effectType;
         e.spec.label = label;
+        e.hidden = hidden;
         out.push_back (e);
     };
 
@@ -23,7 +24,10 @@ std::vector<ModuleCatalog::Entry> ModuleCatalog::nativeEntries()
     add (NativeBlock::Kind::nam, ModuleRole::pre, "nam", "namPedal", "drive", "NAM Pedal");
     add (NativeBlock::Kind::ir, ModuleRole::cab, "ir", {}, {}, "IR Cab");
     add (NativeBlock::Kind::volume, ModuleRole::post, "volume", "nativeVolume", "volume", "Volume Pedal");
-    add (NativeBlock::Kind::utility, ModuleRole::pre, "utility", "nativeUtility", "utility", "Utility");
+    add (NativeBlock::Kind::eq, ModuleRole::pre, "nativeEq", "nativeEqPre", "eq", "EQ");
+    add (NativeBlock::Kind::eq, ModuleRole::post, "nativeEq", "nativeEqPost", "eq", "EQ");
+    // replaced by the EQ block: old presets keep their Utility blocks, new ones do not get it offered
+    add (NativeBlock::Kind::utility, ModuleRole::pre, "utility", "nativeUtility", "utility", "Utility", true);
     return out;
 }
 

@@ -123,6 +123,8 @@ void Metronome::process (AudioBuffer<float>& buffer, double ppqStart, double ppq
     wasRunning = on;
     if (restartBar.exchange (false))
         anchorPending = true;
+    if (! on || anchorPending)
+        anchorBeat = -1;
 
     // beats that start inside this block (one boundary belongs to exactly one block: [ppqStart, ppqEnd))
     int triggerAt[8];
@@ -138,6 +140,7 @@ void Metronome::process (AudioBuffer<float>& buffer, double ppqStart, double ppq
         {
             startBeat = (int64) b;
             anchorPending = false;
+            anchorBeat = startBeat;
         }
 
         const int perBar = beats.load();

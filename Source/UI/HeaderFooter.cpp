@@ -254,6 +254,17 @@ FooterBar::FooterBar (ChainEngine& e, FootController& f) : engine (e), foot (f)
     fullscreenButton.onClick = [this] { if (onFullscreen) onFullscreen(); };
     addAndMakeVisible (fullscreenButton);
 
+    muteButton.setIcon (Icons::mute);
+    muteButton.setClickingTogglesState (false);
+    muteButton.onClick = [this]
+    {
+        auto& master = engine.getMaster();
+        master.setMuted (! master.isMuted());
+        timerCallback();
+        repaint (masterArea);
+    };
+    addAndMakeVisible (muteButton);
+
     for (int i = 0; i < FootController::numSwitches; ++i)
         addAndMakeVisible (switches.add (new FootswitchButton (foot, i)));
 
@@ -298,6 +309,14 @@ void FooterBar::timerCallback()
         clickButton.setToggleState (running, dontSendNotification);
     clickButton.setFilled (beat);
 
+    const bool muted = engine.getMaster().isMuted();   // also muted by the tuner or the master box
+    if (muteButton.getToggleState() != muted)
+    {
+        muteButton.setToggleState (muted, dontSendNotification);
+        muteButton.setFilled (muted);
+        repaint (masterArea);
+    }
+
     bool changed = false;
     for (int c = 0; c < 2; ++c)
     {
@@ -332,14 +351,16 @@ void FooterBar::resized()
     top.removeFromRight (8);
     for (int i = drawerButtons.size(); --i >= 0;)
     {
-        const int w = i == 2 ? 66 : (i == 3 ? 80 : 92);
+        const int w = i == 2 ? 62 : (i == 3 ? 74 : 86);
         drawerButtons[i]->setBounds (top.removeFromRight (w));
         top.removeFromRight (8);
     }
 
     masterArea = top.reduced (6, 0);
-    cpuArea = masterArea.removeFromLeft (jmin (96, masterArea.getWidth() / 2));
-    masterArea.removeFromLeft (14);
+    cpuArea = masterArea.removeFromLeft (jmin (88, masterArea.getWidth() / 3));
+    masterArea.removeFromLeft (10);
+    muteButton.setBounds (masterArea.removeFromRight (48).withSizeKeepingCentre (48, 48));
+    masterArea.removeFromRight (6);
 
     const int gap = 10;
     const int w = (r.getWidth() - gap * (switches.size() - 1)) / switches.size();

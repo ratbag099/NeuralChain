@@ -641,6 +641,20 @@ void GridView::stepRopes (bool evenWhenHidden)
         const auto tb = r.b != nullptr ? tileRect (r.b) : Rectangle<float>();
         const bool pinA = r.a != nullptr && ! ta.isEmpty(), pinB = r.b != nullptr && ! tb.isEmpty();
         const Point<float> pa (ta.getRight() - 9.0f, ta.getBottom() - 7.0f), pb (tb.getX() + 9.0f, tb.getBottom() - 7.0f);
+
+        // the rope's length follows the gap: blocks brought closer take it in (it never hangs slack), and once nobody
+        // pulls it, it settles back to its normal sag; while a block is dragged away it keeps its length and stretches
+        if (! r.half && pinA && pinB && n > 1)
+        {
+            const float wanted = ropeLength (pa.getDistanceFrom (pb), ropeSag) / (float) (n - 1);
+            const bool pulled = dragging && (isDragged (r.a) || isDragged (r.b) || r.a == pressed || r.b == pressed);
+            if (wanted < r.seg)
+                r.seg += (wanted - r.seg) * 0.25f;
+            else if (! pulled)
+                r.seg += (wanted - r.seg) * 0.1f;
+            r.limit = r.seg * (float) (n - 1) + 150.0f;
+        }
+
         const float seg = r.seg * (r.half ? 1.0f : jmax (0.05f, r.grow));
 
         for (int k = 0; k < 16; ++k)

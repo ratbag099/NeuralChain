@@ -14,7 +14,7 @@ namespace nam { class DSP; }
 class NativeBlock : public AudioPluginInstance
 {
 public:
-    enum class Kind { nam, ir, volume, utility };
+    enum class Kind { nam, ir, volume, utility, eq };
 
     explicit NativeBlock (Kind);
     ~NativeBlock() override;
@@ -165,6 +165,46 @@ private:
     AudioParameterFloat *gainDb, *pan, *width;
     AudioParameterBool *mono, *invert;
     LinearSmoothedValue<float> gainL, gainR, side;
+};
+
+//==============================================================================
+/** EQ without a plugin: low cut, bass shelf (100 Hz), low-mid and high-mid peaks (sweepable), treble shelf (5 kHz),
+    high cut and a level. Usable as a pre-FX or a post-FX block. */
+class EqBlock final : public NativeBlock
+{
+public:
+    EqBlock();
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    void processBlock (AudioBuffer<float>&, MidiBuffer&) override;
+
+    struct Values
+    {
+        float lowCut = 20.0f, bass = 0.0f, lowMid = 0.0f, lowMidHz = 400.0f, highMid = 0.0f, highMidHz = 2500.0f,
+              treble = 0.0f, highCut = 20000.0f;
+        bool operator== (const Values& o) const
+        {
+            return lowCut == o.lowCut && bass == o.bass && lowMid == o.lowMid && lowMidHz == o.lowMidHz && highMid == o.highMid
+                && highMidHz == o.highMidHz && treble == o.treble && highCut == o.highCut;
+        }
+    };
+
+    static constexpr int numBands = 6;
+    /** Coefficients of the six bands and whether each one does anything (a flat band is skipped). */
+    static std::array<std::pair<IIRCoefficients, bool>, numBands> coefficientsFor (const Values&, double sampleRate);
+
+private:
+    Values current() const;
+    AudioParameterFloat* addFreq (const String& id, const String& name, float min, float max, float def, const String& offText);
+
+    AudioParameterFloat *lowCut, *bass, *lowMid, *lowMidHz, *highMid, *highMidHz, *treble, *highCut, *level;
+    std::array<std::array<IIRFilter, 2>, numBands> filters;
+    std::array<bool, numBands> active {};
+    Values applied;
+    bool hasApplied = false;
+    double sr = 48000.0;
+    float lastLevel = 1.0f;
 };
 
 //==============================================================================

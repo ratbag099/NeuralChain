@@ -449,13 +449,22 @@ FootController::SwitchInfo FootController::describe (int sw) const
                         case Looper::State::overdubbing: info.label = "PLAY"; info.sub = "overdub " + mmss (looper.getPositionSeconds()); info.colour = red; info.lit = true; break;
                         case Looper::State::stopped:     info.label = "PLAY"; info.sub = "stopped " + mmss (looper.getLengthSeconds()); info.colour = green; break;
                     }
+                    if (const int w = looper.getWaiting(); w != 0)
+                    {
+                        // sync to click: counting in to the bar line
+                        const int beats = looper.getBeatsToStart();
+                        info.label = w == 1 ? "COUNT-IN" : "WAIT";
+                        info.sub = beats > 0 ? String (beats) + (w == 1 ? " to rec" : " to play") : String ("next bar");
+                        info.colour = w == 1 ? red : green;
+                        info.lit = true;
+                    }
                     break;
 
                 case 1:
-                    info.label = state == Looper::State::stopped ? "PLAY" : "STOP";
+                    info.label = looper.getWaiting() != 0 ? "CANCEL" : (state == Looper::State::stopped ? "PLAY" : "STOP");
                     info.sub = "from the top";
                     info.colour = white;
-                    info.enabled = state != Looper::State::empty;
+                    info.enabled = state != Looper::State::empty || looper.getWaiting() != 0;
                     info.hold = "HOLD: CLEAR";
                     break;
 

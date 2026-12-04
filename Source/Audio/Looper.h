@@ -10,6 +10,11 @@
     Lock to tempo: closing the loop rounds its length to whole bars of the tempo and beats per bar (the metronome's),
     recording on until the bar ends (or cutting a few ms when you pressed just after it).
 
+    Sync to click: REC waits for the next bar line of the metronome and starts recording on beat 1 - if the click was
+    off, REC starts it and counts in one bar first. PLAY after STOP also waits for the next bar. The loop closes on a
+    bar line (like lock to tempo), so it stays in time with the click and with tempo-synced delays. Pressing again
+    while it waits cancels.
+
     Memory: the loop and four overdub layers of maxSeconds each, allocated when the audio starts, so undo never has to
     copy and nothing is allocated while playing. Folding an old overdub into the loop (or clearing an undone one)
     happens a little per audio block. */
@@ -27,7 +32,7 @@ public:
     static constexpr int undoLevels = 3;
 
     // Commands (message thread; they run at the start of the next audio block)
-    void pressMain()                         { post (cmdMain); }
+    void pressMain();
     void pressStop()                         { post (cmdStop); }
     void clear()                             { post (cmdClear); }
     void undo()                              { post (cmdUndo); }
@@ -51,6 +56,15 @@ public:
     /** Bars of the loop when locked (0 when free or empty). */
     int getBars() const noexcept             { return bars.load(); }
 
+    /** Sync to click (see above). Saved globally. Implies whole-bar loops. */
+    bool isSyncedToClick() const noexcept    { return syncToClick.load(); }
+    void setSyncedToClick (bool on)          { syncToClick = on; }
+
+    /** Waiting for the bar line: 0 no, 1 to start recording, 2 to start playing. */
+    int getWaiting() const noexcept          { return waiting.load(); }
+    /** Beats until the waiting action starts (count-in display), 0 if unknown. */
+    int getBeatsToStart() const noexcept     { return beatsToStart.load(); }
+
     /** Writes the loop (all active layers) as a 24-bit WAV. Message thread. Returns an error text or {}. */
     String save (const File&);
     /** Loads a WAV (resampled to the current rate) as the loop, stopped. Message thread. Returns an error or {}. */
@@ -68,8 +82,9 @@ public:
     void prepare (double sampleRate, int maxBlockSize);
 
     /** Audio thread: records 'buffer' (the master output) and adds the loop to it. 'audible' false = record nothing,
-        play nothing (output muted, e.g. tuner open) - the loop keeps its position. */
-    void process (AudioBuffer<float>& buffer, bool audible);
+        play nothing (output muted, e.g. tuner open) - the loop keeps its position. 'ppqStart' is the tempo grid
+        position at the start of the block (needed by sync to click; without it a synced start happens at once). */
+    void process (AudioBuffer<float>& buffer, bool audible, double ppqStart = -1.0);
 
     int getLoopLengthSamples() const noexcept    { return loopLength.load(); }
 
@@ -90,6 +105,9 @@ private:
     /** Background work: fold the oldest overdub into the loop / clear an undone one, a little per block. */
     void doCleaning (int maxSamples);
     int lockedLength (int recorded) const;
+    bool locked() const noexcept             { return lockToTempo.load() || syncToClick.load(); }
+    enum class Arm { none = 0, record = 1, play = 2 };
+    void arm (Arm what);
 
     AbstractFifo fifo { 64 };
     std::array<int, 64> commands {};
@@ -106,7 +124,8 @@ private:
     std::atomic<int> loopLength { 0 }, playPos { 0 }, recPos { 0 }, bars { 0 };
     std::atomic<int> undoable { 0 }, redoable { 0 };
     std::atomic<float> levelDb { 0.0f };
-    std::atomic<bool> lockToTempo { false };
+    std::atomic<bool> lockToTempo { false }, syncToClick { false }, countInRequested { false };
+    std::atomic<int> waiting { 0 }, beatsToStart { 0 };
 
     // audio thread
     std::array<LayerUse, numLayers> use {};
@@ -120,4 +139,11 @@ private:
     int blendRemaining = 0, blendLength = 0;
     float playGain = 0.0f;
     bool stopping = false;
+
+    // sync to click (audio thread)
+    Arm armed = Arm::none;
+    double blockPpq = -1.0;      // tempo grid position at the start of the current block (-1 unknown)
+    double armPpq = 0.0;         // where it was armed
+    double armTarget = -1.0;     // the bar line it starts on (-1: not known yet - the click has not placed beat 1)
+    bool armCountIn = false;     // the click was started by REC: one bar of count-in first
 };

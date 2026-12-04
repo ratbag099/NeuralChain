@@ -91,6 +91,7 @@ private:
     BarButton clickButton { "CLICK 120", true }, clickMenuButton { {} };   // metronome start / stop + its settings
     OwnedArray<BarButton> drawerButtons;
     BarButton fullscreenButton { {} };
+    BarButton muteButton { {}, true, Theme::danger };   // next to the master level: silences the output
     OwnedArray<FootswitchButton> switches;
     Rectangle<int> masterArea, cpuArea;
     float meter[2] = { 0.0f, 0.0f };

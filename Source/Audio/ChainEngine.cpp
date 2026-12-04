@@ -27,7 +27,7 @@ namespace
     {
         static const StringArray pre  { "compressor", "wah", "pitch", "octaver", "boost", "drive", "distortion", "fuzz",
                                         "chorus", "flanger", "phaser", "tremolo", "delay", "reverb" };
-        static const StringArray post { "eq", "compressor", "chorus", "flanger", "phaser", "tremolo", "pitch", "octaver",
+        static const StringArray post { "volume", "eq", "compressor", "chorus", "flanger", "phaser", "tremolo", "pitch", "octaver",
                                         "delay", "reverb" };
         const auto& order = s.role == ModuleRole::pre ? pre : post;
         const int i = order.indexOf (s.effectType);
@@ -54,6 +54,23 @@ namespace
         if (ampCol >= 0 && cabCol >= 0 && cabCol < ampCol) return "The cab goes after the amp";
         if (ampCol >= 0 && eqCol >= 0 && eqCol < ampCol)   return "The EQ goes after the amp";
         if (cabCol >= 0 && eqCol >= 0 && eqCol < cabCol)   return "The EQ goes after the cab";
+
+        // the volume pedal: after the EQ (or the cab / amp if the row has no EQ), before the other post-FX pedals
+        int volumeCol = -1;
+        for (auto& [spec, col] : row)
+            if (ModuleTypes::isPedal (spec->role) && spec->effectType == "volume")
+                volumeCol = col;
+
+        if (volumeCol >= 0)
+        {
+            if (eqCol >= 0 && volumeCol < eqCol)                      return "The volume pedal goes after the EQ";
+            if (eqCol < 0 && cabCol >= 0 && volumeCol < cabCol)       return "The volume pedal goes after the cab";
+            if (eqCol < 0 && cabCol < 0 && ampCol >= 0 && volumeCol < ampCol) return "The volume pedal goes after the amp";
+
+            for (auto& [spec, col] : row)
+                if (spec->role == ModuleRole::post && spec->effectType != "volume" && spec->effectType != "eq" && col < volumeCol)
+                    return "The volume pedal goes before the post-FX pedals";
+        }
 
         for (size_t i = 0; i < row.size(); ++i)
         {
@@ -1248,7 +1265,96 @@ String ChainEngine::moveRig (SlotProcessor* grabbed, CellPos to)
         freed.push_back (b->pos);
     }
 
-    // blocks in the way take the cells the rig leaves (in order)
+    // the rows as they would be after a set of moves
+    auto rowsAfter = [&] (const std::map<Block*, CellPos>& moves)
+    {
+        auto rowAfter = [&] (int path, int row)
+        {
+            std::vector<std::pair<const ModuleSpec*, int>> r;
+            for (auto& b : blocks)
+            {
+                auto it = moves.find (&b);
+                const CellPos pos = it != moves.end() ? it->second : b.pos;
+                if (pos.path == path && pos.row == row)
+                    r.push_back ({ &b.proc->getSpec(), pos.col });
+            }
+            return validateRow (r);
+        };
+
+        auto error = rowAfter (to.path, to.row);
+        if (error.isEmpty() && (from.path != to.path || from.row != to.row))
+            error = rowAfter (from.path, from.row);
+        return error;
+    };
+
+    auto apply = [this] (const std::map<Block*, CellPos>& moves)
+    {
+        for (auto& [b, np] : moves)
+            b->pos = np;
+        markDirty();
+        structureChanged();
+    };
+
+    // 1. along the row: the group pushes the blocks in its way towards the empty slots on that side, in their order
+    //    ([drive][amp][cab][eq][delay][ ] dragged right by one: [drive][ ][amp][cab][eq][delay])
+    if (from.path == to.path && from.row == to.row)
+    {
+        auto pushed = target;
+        std::set<int> taken;
+        for (auto& [b, np] : target)
+            taken.insert (np.col);
+
+        std::vector<Block*> others;
+        for (auto& b : blocks)
+            if (b.pos.path == to.path && b.pos.row == to.row && target.count (&b) == 0)
+                others.push_back (&b);
+
+        bool fits = true;
+        if (delta > 0)
+        {
+            std::sort (others.begin(), others.end(), [] (auto* x, auto* y) { return x->pos.col < y->pos.col; });
+            const int first = *taken.begin();
+            int cursor = first;
+            for (auto* b : others)
+            {
+                if (b->pos.col < first)
+                    continue;
+                int c = jmax (b->pos.col, cursor);
+                while (taken.count (c) > 0)
+                    ++c;
+                if (c >= numCols) { fits = false; break; }
+                if (c != b->pos.col)
+                    pushed[b] = { to.path, to.row, c };
+                cursor = c + 1;
+            }
+        }
+        else
+        {
+            std::sort (others.begin(), others.end(), [] (auto* x, auto* y) { return x->pos.col > y->pos.col; });
+            const int last = *taken.rbegin();
+            int cursor = last;
+            for (auto* b : others)
+            {
+                if (b->pos.col > last)
+                    continue;
+                int c = jmin (b->pos.col, cursor);
+                while (taken.count (c) > 0)
+                    --c;
+                if (c < 0) { fits = false; break; }
+                if (c != b->pos.col)
+                    pushed[b] = { to.path, to.row, c };
+                cursor = c - 1;
+            }
+        }
+
+        if (fits && rowsAfter (pushed).isEmpty())
+        {
+            apply (pushed);
+            return {};
+        }
+    }
+
+    // 2. otherwise the blocks in the way take the cells the group leaves (in order)
     std::vector<Block*> displaced;
     for (auto& [b, np] : target)
         if (auto* o = const_cast<Block*> (blockAt (np)); o != nullptr && target.count (o) == 0)
@@ -1265,31 +1371,10 @@ String ChainEngine::moveRig (SlotProcessor* grabbed, CellPos to)
     for (size_t i = 0; i < displaced.size(); ++i)
         target[displaced[i]] = open[i];
 
-    // check the rows as they would be
-    auto rowAfter = [&] (int path, int row)
-    {
-        std::vector<std::pair<const ModuleSpec*, int>> r;
-        for (auto& b : blocks)
-        {
-            auto it = target.find (&b);
-            const CellPos pos = it != target.end() ? it->second : b.pos;
-            if (pos.path == path && pos.row == row)
-                r.push_back ({ &b.proc->getSpec(), pos.col });
-        }
-        return validateRow (r);
-    };
-
-    auto error = rowAfter (to.path, to.row);
-    if (error.isEmpty() && (from.path != to.path || from.row != to.row))
-        error = rowAfter (from.path, from.row);
-    if (error.isNotEmpty())
+    if (const auto error = rowsAfter (target); error.isNotEmpty())
         return error;
 
-    for (auto& [b, np] : target)
-        b->pos = np;
-
-    markDirty();
-    structureChanged();
+    apply (target);
     return {};
 }
 
@@ -2001,8 +2086,10 @@ String ChainEngine::importPluginPreset (const File& file, const std::vector<Modu
         items->push_back (std::move (item));
     }
 
-    items->front().inDb = (float) (double) NdspModel::presetGlobal (app, "inputGain", 0.0);
-    items->back().outDb = (float) (double) NdspModel::presetGlobal (app, "outputGain", 0.0);
+    // the preset's own input / output gain becomes the chain's input level and master level (not the first / last
+    // block's gain), so the whole chain sits where the plugin puts it - and a preset without them starts at 0 dB
+    inputs[0]->setGainDb (jlimit (-24.0f, 24.0f, (float) (double) NdspModel::presetGlobal (app, "inputGain", 0.0)));
+    masterProc->setGainDb (jlimit (-60.0f, 12.0f, (float) (double) NdspModel::presetGlobal (app, "outputGain", 0.0)));
 
     int sw = 0;
     for (auto& item : *items)

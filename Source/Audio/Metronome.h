@@ -67,6 +67,10 @@ public:
     int getLastBeatInBar() const noexcept       { return lastBeatInBar.load(); }
     uint32 getLastBeatMs() const noexcept       { return lastBeatMs.load(); }
 
+    /** The tempo-grid beat (Tempo ppq) that is beat 1 of the click's bars, or -1 while the click is stopped or has not
+        placed its first beat yet. Bar lines are at anchor + k * beats. (Read by the looper on the audio thread.) */
+    int64 getBarAnchor() const noexcept         { return anchorBeat.load(); }
+
     /** Audio thread. Adds the click for the beats that start inside this block. 'ppqStart' / 'ppqEnd' are the
         tempo grid position at the start and end of the block (from Tempo, read before and after advance()). */
     void process (AudioBuffer<float>& buffer, double ppqStart, double ppqEnd, double sampleRate, bool audible);
@@ -95,6 +99,7 @@ private:
     int clickSamples = 0;
     std::atomic<int> lastBeatInBar { 0 };
     std::atomic<uint32> lastBeatMs { 0 };
+    std::atomic<int64> anchorBeat { -1 };
 
     // audio thread only
     bool wasRunning = false, anchorPending = false;

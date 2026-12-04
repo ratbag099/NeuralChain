@@ -62,6 +62,7 @@ MainComponent::MainComponent (bool isPlugin)
     Metronome::get().loadFromSettings();
     OutputEq::get().setSettings (OutputEq::fromText (AppSettings::get().getValue ("outputEq", "").toString()));
     Looper::get().setLockedToTempo ((bool) AppSettings::get().getValue ("loopLock", false));
+    Looper::get().setSyncedToClick ((bool) AppSettings::get().getValue ("loopSync", false));
 
     // --- view
     view = std::make_unique<AppView> (engine, catalog, scanner, knownList, deviceManager, *foot, library);
@@ -608,7 +609,8 @@ void MainComponent::importPluginPreset (const PluginPresets::Entry& entry, const
     const auto shortName = ModuleTypes::shortPluginName (pluginName);
     view->confirm ("Load " + entry.name + "?",
                    "NeuralChain builds a chain from this " + shortName + " preset - one block for every pedal that is on, "
-                   "the amp, cab and EQ, with the preset's gate, transpose and doubler - and saves it to "
+                   "the amp, cab and EQ, with the preset's gate, transpose, doubler and its input / output level as the "
+                   "chain's input and master level - and saves it to "
                    + PresetLibrary::locationText (slot) + ". Your current preset is not changed.",
                    "LOAD", false, [safe = SafePointer<MainComponent> (this), entry, pluginName, slot]
     {
