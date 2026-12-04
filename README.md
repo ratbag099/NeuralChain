@@ -1,4 +1,4 @@
-# NeuralChain (v0.9.2)
+# NeuralChain (v0.10)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
@@ -7,15 +7,31 @@ and presets on six footswitches (made for the Blackstar Live Logic), a tuner, me
 TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
 
+## New in 0.10
+
+- **Built-in EQ block** (pre-FX or post-FX, no plugin needed): low cut, bass, low mid and high mid (sweepable),
+  treble, high cut and level. It replaces the Utility block in the picker; presets that already have a Utility block
+  still load it.
+- **Looper: SYNC TO CLICK** (looper panel). REC waits for the next bar line of the metronome and records from beat 1;
+  with the click off, REC starts it and counts in one bar. PLAY after STOP also waits for the next bar. Loops close on
+  a bar line, so they stay in time with the click and tempo-synced delays. Press again while it waits to cancel. The
+  footswitch shows COUNT-IN / WAIT and the beats left.
+- **Metronome dots on the stage view**: one dot per beat, the current beat lit (beat 1 in orange when accented), and
+  the tempo - "CLICK OFF" when the metronome is stopped.
+- **MUTE button** next to the master level in the footer (the master level reads MUTED while it is on).
+- **Plugin preset import**: the preset's own input and output gain become the chain's input level and master level
+  (they used to go on the first and last block).
+- **Grouped amp / cab / EQ pushes blocks**: dragging the group along the row moves the blocks in its way into the
+  empty slots on that side, in their order (before, they swapped into the cells the group left).
+- **Volume pedal placement**: a volume pedal (built-in or Petrucci X) goes after the EQ (or the cab / amp when the row
+  has none) and before the post-FX pedals (an EQ pedal may sit on either side of it).
+- **Ropes**: a rope between blocks that share a plugin instance takes in its slack when the blocks come closer.
+- **Swap model / add block**: the list is in A to Z order (the blocks that fit the slot first).
+
 ## Changed in 0.9.2
 
 - Stage view: a single chain sits centred between the scene and the footswitches; with a parallel lane it moves up to fit both rows.
 - The group link is just the chain-link icon (no circle).
-
-## Changed in 0.9.1
-
-- The clasp that groups amp, cab and EQ sits on top of the group, in the middle.
-- Stage view: no "SIGNAL CHAIN" heading.
 
 ## Changed in 0.9.1
 
