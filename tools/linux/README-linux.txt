@@ -2,9 +2,28 @@ NeuralChain for Linux (x86-64, also Steam Deck)
 ===============================================
 
 What works here
-- The built-in blocks: NAM Amp, NAM Pedal (Neural Amp Modeler captures, .nam) and IR Cab (cabinet impulse
-  responses, .wav). Neural DSP plugins are Windows / macOS only, so on Linux NeuralChain runs NAM-only.
+- The built-in blocks: NAM Amp, NAM Pedal (Neural Amp Modeler captures, .nam), IR Cab (cabinet impulse
+  responses, .wav), EQ and Volume - no plugins needed.
+- Neural DSP (and other Windows) plugins through Bottles + yabridge - see below.
 - Everything else: grid, scenes, stomps, presets, MIDI foot controller, tuner, gapless preset changes.
+
+Windows plugins (Neural DSP) with Bottles
+1. Install Bottles (Discover / Flathub) and create a bottle ("Application" environment is fine).
+2. In the bottle: Run Executable... and run the Neural DSP installer(s). Activate the plugins once if they ask
+   (each plugin's standalone .exe can be run from the bottle for that).
+3. Install yabridge (no root needed): download the newest yabridge-*.tar.gz from
+   github.com/robbert-vdh/yabridge/releases and unpack it into ~/.local/share (you get ~/.local/share/yabridge).
+   yabridge needs Wine Staging 9.x; the Bottles runner "soda" / "caffe" 9.x works - Wine 9.22 / 10 do not yet.
+4. Start NeuralChain and open PLUGINS > Rescan. NeuralChain finds the bottle, adds its VST3 folder to yabridge
+   (yabridgectl add + sync) and scans the Linux copies in ~/.vst3/yabridge. The first scan starts Wine for each
+   plugin and takes a while.
+   PLUGINS shows what it found: the bottles, how many Windows plugins, whether yabridge is installed and linked.
+- Each plugin runs with the Wine of the bottle it is installed in (the bottle's runner) - SteamOS needs no system
+  Wine. To use another Wine for all plugins, start NeuralChain with NEURALCHAIN_WINE=/path/to/wine (or set
+  WINELOADER yourself).
+- Plugin presets: "From plugin presets" reads C:\ProgramData\Neural DSP inside the bottle.
+- If a plugin does not load, the log (~/.config/NeuralChain/logs) has the yabridgectl output; "yabridgectl status"
+  in a terminal shows what yabridge sees.
 
 Start
 - Unpack, then run ./run-neuralchain.sh (uses PipeWire's JACK layer when it is there) or ./NeuralChain.

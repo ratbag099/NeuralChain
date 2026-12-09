@@ -1,4 +1,4 @@
-# NeuralChain (v0.10)
+# NeuralChain (v0.11)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
@@ -6,6 +6,28 @@ blocks (which also run natively on Linux / Steam Deck). Quad Cortex-style grid w
 and presets on six footswitches (made for the Blackstar Live Logic), a tuner, metronome, looper and recorder,
 TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+
+## New in 0.11
+
+- **Linux / Steam Deck: Windows plugins from Bottles.** Install Neural DSP plugins into a Bottles bottle and
+  yabridge into `~/.local/share`; every plugin scan then adds the bottle's VST3 folder to yabridge (`yabridgectl add`
+  + `sync`) and scans the Linux copies in `~/.vst3/yabridge`. Each plugin runs with the Wine of its own bottle (a
+  small WINELOADER script), so SteamOS needs no system Wine. Scans of Wine plugins get more time (240 s), Windows
+  binaries inside a bottle are never loaded directly, and the plugin preset browser reads
+  `C:\ProgramData\Neural DSP` from the bottle. PLUGINS shows the bottles, their plugins and the yabridge status.
+  Step by step: `tools/linux/README-linux.txt`.
+- **Jam to saved loops.** SAVED LOOPS (looper panel: ALL LOOPS / JAM, or the menu: Jam to a saved loop) lists
+  every loop in the loop folder as a swipeable list with its bars, tempo, length and date. Tap one: it loads and
+  plays (on the next bar when the looper is synced to the click), and with TAKE THE LOOP'S TEMPO on, the tempo and
+  beats per bar follow the loop so the click and tempo-synced delays fit. Whole-bar loops are saved with their
+  tempo and bars (an ACID chunk in the WAV, which DAWs read too); other WAVs play at their own length. The latest
+  six loops in the looper panel jam the same way. A cross on each row deletes the loop (after asking).
+- **Touch menus.** Every menu (main menu, block menus, knob and tuning menus) and every list of a combo box (audio
+  devices, sample rates, MIDI channels and CCs ...) opens as a panel of big rows that scrolls by swiping, with
+  ticks, headers, disabled items and submenus (BACK returns). Tap outside or Esc closes it.
+- **Stage view in full screen: 16:10, locked.** In full screen (F11, the menu, or a window covering the whole
+  display such as Game Mode) the stage view is laid out on 1280 x 800 - the Steam Deck's screen - and scaled as a
+  whole; on a screen of another shape it gets bars instead of stretching. In a window it keeps the app's 1200 x 800.
 
 ## New in 0.10
 
