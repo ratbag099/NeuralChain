@@ -58,6 +58,67 @@ File Looper::newLoopFile()
     return folder.getNonexistentChildFile ("Loop " + Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S"), ".wav", false);
 }
 
+namespace
+{
+    /** (bars, beats per bar) from an ACID chunk, (0, 0) without one. */
+    std::pair<int, int> barsFromMetadata (const StringPairArray& meta)
+    {
+        const int beats = meta.getValue (WavAudioFormat::acidBeats, "0").getIntValue();
+        const int perBar = jmax (1, meta.getValue (WavAudioFormat::acidNumerator, "4").getIntValue());
+        if (beats <= 0 || beats % perBar != 0)
+            return { 0, 0 };
+        return { beats / perBar, perBar };
+    }
+}
+
+Looper::LoopInfo Looper::describe (const File& file)
+{
+    LoopInfo info;
+    info.file = file;
+    info.saved = file.getLastModificationTime();
+
+    AudioFormatManager formats;
+    formats.registerBasicFormats();
+    if (std::unique_ptr<AudioFormatReader> reader (formats.createReaderFor (file)); reader != nullptr && reader->sampleRate > 0.0)
+    {
+        info.seconds = (double) reader->lengthInSamples / reader->sampleRate;
+        const auto [numBars, perBar] = barsFromMetadata (reader->metadataValues);
+        info.bars = numBars;
+        info.beatsPerBar = perBar;
+        const double tempo = reader->metadataValues.getValue (WavAudioFormat::acidTempo, "0").getDoubleValue();
+        if (tempo > 0.0)
+            info.bpm = tempo;
+        else if (numBars > 0 && info.seconds > 0.0)
+            info.bpm = (double) (numBars * perBar) * 60.0 / info.seconds;
+    }
+    return info;
+}
+
+std::vector<Looper::LoopInfo> Looper::listLoops()
+{
+    std::vector<LoopInfo> out;
+    for (auto& f : savedLoops (10000))
+        out.push_back (describe (f));
+    return out;
+}
+
+String Looper::jam (const File& file, bool setTempo)
+{
+    const auto info = describe (file);
+    if (setTempo && info.bpm > 0.0)
+    {
+        Tempo::get().setBpm (std::round (info.bpm * 100.0) / 100.0);
+        if (info.beatsPerBar >= 2 && info.beatsPerBar <= 7 && info.beatsPerBar != Metronome::get().getBeats())
+            Metronome::get().setBeats (info.beatsPerBar);
+    }
+
+    if (auto error = load (file); error.isNotEmpty())
+        return error;
+
+    pressMain();   // stopped -> play (waits for the bar when synced to the click)
+    return {};
+}
+
 Array<File> Looper::savedLoops (int maxCount)
 {
     Array<File> files;
@@ -556,10 +617,28 @@ String Looper::save (const File& file)
         }
     }
 
+    // a whole-bar loop carries its tempo: bars x beats per bar over its exact length
+    StringPairArray meta;
+    if (const int numBars = bars.load(); numBars > 0 && copy.getNumSamples() > 0)
+    {
+        const int perBar = Metronome::get().getBeats();
+        const double seconds = copy.getNumSamples() / rate;
+        meta.set (WavAudioFormat::acidOneShot, "0");
+        meta.set (WavAudioFormat::acidRootSet, "0");
+        meta.set (WavAudioFormat::acidStretch, "1");
+        meta.set (WavAudioFormat::acidDiskBased, "0");
+        meta.set (WavAudioFormat::acidizerFlag, "0");
+        meta.set (WavAudioFormat::acidRootNote, "60");
+        meta.set (WavAudioFormat::acidBeats, String (numBars * perBar));
+        meta.set (WavAudioFormat::acidNumerator, String (perBar));
+        meta.set (WavAudioFormat::acidDenominator, "4");
+        meta.set (WavAudioFormat::acidTempo, String ((double) (numBars * perBar) * 60.0 / seconds, 4));
+    }
+
     file.getParentDirectory().createDirectory();
     file.deleteFile();
     WavAudioFormat wav;
-    std::unique_ptr<AudioFormatWriter> writer (wav.createWriterFor (new FileOutputStream (file), rate, 2, 24, {}, 0));
+    std::unique_ptr<AudioFormatWriter> writer (wav.createWriterFor (new FileOutputStream (file), rate, 2, 24, meta, 0));
     if (writer == nullptr)
         return "Could not write " + file.getFullPathName();
 
@@ -578,6 +657,7 @@ String Looper::load (const File& file)
     if (reader == nullptr)
         return "Could not read " + file.getFileName();
 
+    const int fileBars = barsFromMetadata (reader->metadataValues).first;
     const auto fileLen = (int) jmin<int64> (reader->lengthInSamples, (int64) (maxSeconds * reader->sampleRate));
     AudioBuffer<float> raw (2, jmax (1, fileLen));
     raw.clear();
@@ -617,7 +697,7 @@ String Looper::load (const File& file)
 
     loopLength = len;
     playPos = recPos = 0;
-    bars = 0;
+    bars = fileBars;   // a loop saved with its bars stays a whole-bar loop
     armed = Arm::none;
     waiting = beatsToStart = 0;
     state = (int) State::stopped;

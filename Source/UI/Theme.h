@@ -83,11 +83,9 @@ public:
 
     Font getPopupMenuFont() override                     { return Theme::font (22.0f); }
 
-    // touch: big rows in combo box lists, big buttons and text in dialogs
-    PopupMenu::Options getOptionsForComboBoxPopupMenu (ComboBox& box, Label& label) override
-    {
-        return LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label).withStandardItemHeight (Theme::menuItemHeight);
-    }
+    // touch: a combo box list opens as a TouchMenu (big rows, swipe to scroll); JUCE's own popup for it is parked
+    // in an invisible holder and closed straight away. Big buttons and text in dialogs.
+    PopupMenu::Options getOptionsForComboBoxPopupMenu (ComboBox& box, Label& label) override;
     int getAlertWindowButtonHeight() override            { return 58; }
     Font getAlertWindowTitleFont() override              { return Theme::font (26.0f, true); }
     Font getAlertWindowMessageFont() override            { return Theme::font (20.0f); }
@@ -100,4 +98,7 @@ public:
     Font getComboBoxFont (ComboBox&) override            { return Theme::font (18.0f, true); }
     void drawComboBox (Graphics&, int width, int height, bool isButtonDown, int buttonX, int buttonY,
                        int buttonW, int buttonH, ComboBox&) override;
+
+private:
+    Component hiddenHolder;   // parks the PopupMenu of a combo box (see getOptionsForComboBoxPopupMenu)
 };

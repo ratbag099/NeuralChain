@@ -78,12 +78,15 @@ private:
     void changeListenerCallback (ChangeBroadcaster*) override;
     void timerCallback() override;
     void updateInfo();
+    void updateBottles();          // Linux: Bottles / yabridge status (runs yabridgectl list - not on every tick)
+    void visibilityChanged() override   { if (isVisible()) updateBottles(); }
 
     PluginScanner& scanner;
     ModuleCatalog& catalog;
     PluginBrowser browser;
     BarButton retryButton { "RETRY SKIPPED" };
-    String infoText, skippedText;
+    String infoText, skippedText, bottlesText;
+    bool wasScanning = false;
     Rectangle<int> infoArea;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginsPanel)

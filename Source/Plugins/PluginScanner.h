@@ -24,6 +24,7 @@ public:
     bool isScanning() const                 { return isThreadRunning(); }
     float getProgress() const noexcept      { return progress.load(); }
     String getStatusText() const;           // "Scanning: X" / "Analysing: X"
+    String getBottlesSummary() const;       // Linux: what the last scan did with plugins in Bottles (yabridge)
 
     struct SkippedPlugin { String path, reason; };
     std::vector<SkippedPlugin> getSkipped() const;
@@ -77,7 +78,7 @@ private:
     std::atomic<bool> finishedFlag { false };
     std::atomic<bool> neuralOnly { true };
     CriticalSection statusLock;
-    String statusText;
+    String statusText, bottlesSummary;
 
     mutable CriticalSection ignoredLock;
     std::map<String, int64> ignored;          // full path -> modification time (ms)

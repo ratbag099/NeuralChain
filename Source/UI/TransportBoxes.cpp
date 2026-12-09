@@ -276,19 +276,14 @@ LooperBox::LooperBox()
 
     saveButton.onClick = [this] { if (onSaveLoop) onSaveLoop(); Timer::callAfterDelay (300, [safe = SafePointer<LooperBox> (this)] { if (safe != nullptr) safe->rebuildLibrary(); }); };
 
+    // every saved loop, as a touch list to jam to (the call-out closes so the list gets the screen)
     loadButton.onClick = [this]
     {
-        chooser = std::make_unique<FileChooser> ("Load a loop", Looper::getFolder(), "*.wav;*.aif;*.aiff;*.flac");
-        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
-                              [safe = SafePointer<LooperBox> (this)] (const FileChooser& fc)
-        {
-            if (safe == nullptr || ! fc.getResult().existsAsFile())
-                return;
-            const auto error = Looper::get().load (fc.getResult());
-            if (safe->onMessage)
-                safe->onMessage (error.isNotEmpty() ? error : "Loop loaded: " + fc.getResult().getFileName() + " - press PLAY");
-            safe->refresh();
-        });
+        auto show = onShowLibrary;
+        if (auto* box = findParentComponentOfClass<CallOutBox>())
+            box->dismiss();
+        if (show)
+            MessageManager::callAsync (show);
     };
 
     loopFolderButton.onClick = [this]
@@ -330,9 +325,10 @@ void LooperBox::rebuildLibrary()
         b->setFontSize (14.0f);
         b->onClick = [this, f]
         {
-            const auto error = Looper::get().load (f);
+            // jam: load, take its tempo (setting of the loop list), play
+            const auto error = Looper::get().jam (f, (bool) AppSettings::get().getValue ("jamTakesTempo", true));
             if (onMessage)
-                onMessage (error.isNotEmpty() ? error : "Loop loaded: " + f.getFileName() + " - press PLAY");
+                onMessage (error.isNotEmpty() ? error : "Jamming to " + f.getFileNameWithoutExtension());
             refresh();
         };
         addAndMakeVisible (b);
@@ -457,7 +453,7 @@ void LooperBox::paint (Graphics& g)
     drawFittedLine (g, statusText, statusArea.toFloat(), Justification::centredLeft, Theme::font (20.0f, true), Theme::text);
     label (g, "LOOP LEVEL", levelLabel);
     if (! library.isEmpty())
-        label (g, "SAVED LOOPS", libraryLabel);
+        label (g, "LATEST LOOPS - TAP TO JAM", libraryLabel);
     drawFittedLine (g, recordText, recordArea.toFloat(), Justification::centredLeft, Theme::font (14.0f, true), Theme::dim);
 
     // loop progress line under the status

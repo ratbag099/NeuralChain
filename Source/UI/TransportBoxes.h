@@ -56,7 +56,7 @@ class LooperBox final : public Component, private Timer
 public:
     LooperBox();
 
-    std::function<void()> onSaveLoop, onToggleRecording;
+    std::function<void()> onSaveLoop, onToggleRecording, onShowLibrary;   // onShowLibrary: all saved loops, to jam to
     std::function<void (const String&)> onMessage;
 
     void resized() override;
@@ -71,7 +71,7 @@ private:
     OwnedArray<BarButton> library;   // the latest saved loops: tap to load
     BarButton mainButton { "REC" }, stopButton { "STOP" }, undoButton { "UNDO" }, redoButton { "REDO" }, clearButton { "CLEAR" };
     LevelBar level;
-    BarButton saveButton { "SAVE LOOP" }, loadButton { "LOAD LOOP" }, loopFolderButton { "LOOP FOLDER" };
+    BarButton saveButton { "SAVE LOOP" }, loadButton { "ALL LOOPS / JAM" }, loopFolderButton { "LOOP FOLDER" };
     BarButton recordButton { "RECORD OUTPUT", true, Theme::danger }, recFolderButton { "RECORDINGS" };
     std::unique_ptr<FileChooser> chooser;
     Rectangle<int> statusArea, levelLabel, recordArea, libraryLabel;

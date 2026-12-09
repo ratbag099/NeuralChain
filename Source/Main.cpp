@@ -2,6 +2,7 @@
 #include "Settings/AppSettings.h"
 #include "Plugins/ScanWorker.h"
 #include "Plugins/RemoteHost.h"
+#include "Plugins/WineBridge.h"
 #include "Native/NativeBlocks.h"
 #include "Settings/CrashHandler.h"
 #include "Settings/Logging.h"
@@ -61,6 +62,9 @@ public:
         Logger::writeToLog ("Started. " + SystemStats::getOperatingSystemName() + ", " + SystemStats::getCpuModel());
         if (previous.isNotEmpty())
             Logger::writeToLog ("Previous session: " + previous);
+
+        // Linux: Windows plugins in Bottles run with their bottle's Wine (inherited by the scanner / host processes)
+        WineBridge::installWineLoader();
 
         mainWindow = std::make_unique<MainWindow> (getApplicationName());
     }

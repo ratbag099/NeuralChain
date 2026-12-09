@@ -1,4 +1,5 @@
 #include "UI/AppView.h"
+#include "UI/TouchMenu.h"
 #include "Audio/Looper.h"
 #include "Audio/Recorder.h"
 #include "Native/NativeBlocks.h"
@@ -200,6 +201,11 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
     picker.getPasteName = [this] { return clipboard ? clipboard->spec.title() + " (" + clipboard->spec.sourceName() + ")" : String(); };
     picker.onPaste = [this] (CellPos c) { pasteBlock (c); };
     presetsPanel.onPluginPresets = [this] { toggleDrawer (pluginPresetsDrawer); };
+    loopLibrary.onMessage = [this] (const String& m) { showMessage (m, 6000); };
+    loopLibrary.onConfirm = [this] (const String& title, const String& message, const String& ok, std::function<void()> onOk)
+    {
+        confirm (title, message, ok, true, std::move (onOk));
+    };
     pluginPresetsPanel.onPick = [this] (const PluginPresets::Entry& entry, const String& plugin)
     {
         if (onImportPluginPreset) onImportPluginPreset (entry, plugin);
@@ -424,6 +430,7 @@ void AppView::toggleDrawer (int index)
         case midiDrawer:     content = &midiPanel;    title = "MIDI  /  FOOT CONTROLLER"; break;
         case audioDrawer:    content = &audioPanel;   title = "AUDIO"; break;
         case pluginPresetsDrawer: content = &pluginPresetsPanel; title = "PLUGIN PRESETS  (tap one to build the chain from it)"; break;
+        case loopsDrawer:    content = &loopLibrary;  title = "SAVED LOOPS  (tap one to jam to it)"; break;
         case capturesDrawer:
             content = &capturesPanel;
             title = (captureTarget != nullptr && captureTarget->getSpec().role == ModuleRole::cab ? "CABINET IRs" : "NAM CAPTURES")
@@ -443,6 +450,8 @@ void AppView::toggleDrawer (int index)
         presetsPanel.refresh();
     if (index == pluginPresetsDrawer)
         pluginPresetsPanel.refresh();
+    if (index == loopsDrawer)
+        loopLibrary.refresh();
     resized();
 }
 
@@ -539,7 +548,7 @@ void AppView::showBlockMenu (SlotProcessor* s)
     m.addSeparator();
     m.addItem (5, "Remove");
 
-    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (Theme::menuItemHeight),
+    TouchMenu::showAtMouse (m, this,
                      [safe = SafePointer<AppView> (this), s, p = *pos, other] (int r)
     {
         if (safe == nullptr || ! safe->engine.contains (s) || r == 0)
@@ -581,7 +590,7 @@ void AppView::showStompMenu (SlotProcessor* s)
         m.addItem (1 + i, "Stomp switch " + String (i + 1), true, current == i);
     m.addItem (99, "None", true, current < 0);
 
-    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (Theme::menuItemHeight),
+    TouchMenu::showAtMouse (m, this,
                      [safe = SafePointer<AppView> (this), s] (int r)
     {
         if (safe == nullptr || ! safe->engine.contains (s) || r == 0)
@@ -631,7 +640,7 @@ void AppView::showSwitchMenu (int sw)
         return;
     }
 
-    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (Theme::menuItemHeight),
+    TouchMenu::showAtMouse (m, this,
                      [safe = SafePointer<AppView> (this), sw] (int r)
     {
         if (safe == nullptr || r == 0)
@@ -963,6 +972,7 @@ void AppView::showLooperBox()
     box->onSaveLoop = [this] { saveLoop(); };
     box->onToggleRecording = [this] { toggleRecording(); };
     box->onMessage = [this] (const String& m) { showMessage (m, 7000); };
+    box->onShowLibrary = [this] { showLoops(); };
     CallOutBox::launchAsynchronously (std::move (box), footer.getScreenBounds().withHeight (60).withSizeKeepingCentre (200, 40), nullptr);
 }
 

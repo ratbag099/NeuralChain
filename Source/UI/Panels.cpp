@@ -1,5 +1,6 @@
 #include "Settings/AppSettings.h"
 #include "UI/Panels.h"
+#include "Plugins/WineBridge.h"
 
 DrawerFrame::DrawerFrame()
 {
@@ -304,7 +305,24 @@ PluginsPanel::PluginsPanel (KnownPluginList& list, PluginScanner& s, ModuleCatal
 
     catalog.addChangeListener (this);
     updateInfo();
+    updateBottles();
     startTimerHz (2);
+}
+
+void PluginsPanel::updateBottles()
+{
+    if (! WineBridge::isSupported())
+        return;
+
+    auto text = WineBridge::describeStatus();
+    if (const auto last = scanner.getBottlesSummary(); last.isNotEmpty())
+        text << "Last scan: " << last.fromFirstOccurrenceOf ("Bottles: ", false, false) << "\n";
+
+    if (text != bottlesText)
+    {
+        bottlesText = text;
+        repaint();
+    }
 }
 
 PluginsPanel::~PluginsPanel()
@@ -331,6 +349,10 @@ void PluginsPanel::updateInfo()
 
     if (scanner.isScanning())
         info << (status.isNotEmpty() ? status : String ("Scanning ...")) << "\n\n";
+
+    if (wasScanning && ! scanner.isScanning() && isShowing())
+        updateBottles();   // the scan linked new Bottles plugins
+    wasScanning = scanner.isScanning();
 
     info << "Modules found in " << catalog.getNumPlugins() << " plugins:\n"
          << "  " << (int) catalog.forRole (ModuleRole::amp).size() << " amps,  "
@@ -374,6 +396,18 @@ void PluginsPanel::paint (Graphics& g)
     g.setFont (Theme::font (16.0f));
     auto infoBox = r.removeFromTop (190);
     g.drawFittedText (infoText, infoBox, Justification::topLeft, 12, 0.9f);
+
+    if (bottlesText.isNotEmpty())
+    {
+        // Linux: Windows plugins from Bottles through yabridge
+        g.setColour (Theme::text);
+        g.setFont (Theme::font (16.0f, true));
+        g.drawText ("Windows plugins (Bottles)", r.removeFromTop (26), Justification::centredLeft);
+        g.setColour (bottlesText.contains ("NOT installed") ? Theme::warn : Theme::text2);
+        g.setFont (Theme::font (13.0f));
+        g.drawFittedText (bottlesText, r.removeFromTop (150), Justification::topLeft, 11, 0.85f);
+        r.removeFromTop (6);
+    }
 
     g.setColour (Theme::text);
     g.setFont (Theme::font (16.0f, true));

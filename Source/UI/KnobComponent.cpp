@@ -1,4 +1,5 @@
 #include "UI/KnobComponent.h"
+#include "UI/TouchMenu.h"
 
 /** Slider whose right-click / long-press opens our menu instead of turning the knob. */
 class KnobComponent::KnobSlider final : public Slider,
@@ -289,7 +290,7 @@ void KnobComponent::showContextMenu()
     if (m.getNumItems() == 0)
         return;
 
-    m.showMenuAsync (PopupMenu::Options().withTargetComponent (this).withStandardItemHeight (Theme::menuItemHeight),
+    TouchMenu::show (m, this,
                      [safe = SafePointer<KnobComponent> (this)] (int result)
     {
         if (safe == nullptr)

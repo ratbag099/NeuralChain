@@ -1,4 +1,5 @@
 #include "UI/TunerView.h"
+#include "UI/TouchMenu.h"
 #include "Presets/PresetLibrary.h"
 #include "Settings/AppSettings.h"
 
@@ -128,7 +129,7 @@ void TunerView::showTuningMenu()
         m.addItem (t + 1, text.trim(), true, t == tuning);
     }
 
-    m.showMenuAsync (PopupMenu::Options().withTargetComponent (&tuningButton).withStandardItemHeight (Theme::menuItemHeight),
+    TouchMenu::show (m, &tuningButton,
                      [safe = SafePointer<TunerView> (this)] (int r)
                      {
                          if (safe == nullptr || r <= 0)

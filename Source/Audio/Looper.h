@@ -65,10 +65,28 @@ public:
     /** Beats until the waiting action starts (count-in display), 0 if unknown. */
     int getBeatsToStart() const noexcept     { return beatsToStart.load(); }
 
-    /** Writes the loop (all active layers) as a 24-bit WAV. Message thread. Returns an error text or {}. */
+    /** Writes the loop (all active layers) as a 24-bit WAV. A whole-bar loop (lock to tempo / sync to click) also
+        gets its tempo, bars and beats per bar in the file (an ACID chunk, which DAWs read too). Message thread.
+        Returns an error text or {}. */
     String save (const File&);
     /** Loads a WAV (resampled to the current rate) as the loop, stopped. Message thread. Returns an error or {}. */
     String load (const File&);
+
+    /** What a saved loop file holds (read from its header only). bpm / bars are 0 when the file does not say. */
+    struct LoopInfo
+    {
+        File file;
+        double seconds = 0.0, bpm = 0.0;
+        int bars = 0, beatsPerBar = 0;
+        Time saved;
+    };
+    static LoopInfo describe (const File&);
+    /** Every saved loop in the folder, newest first. */
+    static std::vector<LoopInfo> listLoops();
+
+    /** Jam to a saved loop: loads it, takes its tempo and beats per bar (when 'setTempo' and the file has them, so the
+        click and tempo-synced delays fit), and starts it - on the next bar when synced to the click. */
+    String jam (const File&, bool setTempo);
 
     /** Default: Documents/NeuralChain Loops (changeable). */
     static File getFolder();

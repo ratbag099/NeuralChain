@@ -1,4 +1,5 @@
 #include "UI/Theme.h"
+#include "UI/TouchMenu.h"
 
 void Theme::drawRingKnob (Graphics& g, Rectangle<float> bounds, float pos, Colour arc, bool enabled)
 {
@@ -164,4 +165,23 @@ void NeuralLookAndFeel::drawComboBox (Graphics& g, int width, int height, bool, 
     arrow.lineTo (ax + 6.0f, ay - 3.0f);
     g.setColour (Theme::dim);
     g.strokePath (arrow, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
+}
+
+//==============================================================================
+PopupMenu::Options NeuralLookAndFeel::getOptionsForComboBoxPopupMenu (ComboBox& box, Label& label)
+{
+    // an invisible parent: the PopupMenu ComboBox is about to open never reaches the screen
+    hiddenHolder.setVisible (false);
+    hiddenHolder.setSize (2000, 2000);
+
+    MessageManager::callAsync ([safe = Component::SafePointer<ComboBox> (&box)]
+    {
+        PopupMenu::dismissAllActiveMenus();   // closes the parked one (ComboBox gets "no change")
+        if (safe != nullptr)
+            TouchMenu::showForComboBox (*safe);
+    });
+
+    return LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label)
+               .withStandardItemHeight (Theme::menuItemHeight)
+               .withParentComponent (&hiddenHolder);
 }

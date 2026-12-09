@@ -9,6 +9,7 @@
 #include "UI/HeaderFooter.h"
 #include "UI/Panels.h"
 #include "UI/PluginPresetsPanel.h"
+#include "UI/LoopLibraryPanel.h"
 #include "UI/CapturesPanel.h"
 #include "UI/TunerView.h"
 #include "UI/StageView.h"
@@ -44,6 +45,7 @@ public:
 
     void toggleDrawer (int index);
     void showPluginPresets()                        { if (openDrawer != pluginPresetsDrawer) toggleDrawer (pluginPresetsDrawer); }
+    void showLoops()                                { if (openDrawer != loopsDrawer) toggleDrawer (loopsDrawer); }   // jam to a saved loop
     /** The capture / IR browser for a built-in block (NAM, IR). */
     void showCaptures (SlotProcessor*);
     /** Shows INPUT 1 (0) or INPUT 2 (1) in the grid / gear view. */
@@ -75,7 +77,7 @@ public:
     void paintOverChildren (Graphics&) override;
 
 private:
-    enum DrawerIndex { presetsDrawer = 0, pluginsDrawer, midiDrawer, audioDrawer, paramsDrawer, pluginPresetsDrawer, capturesDrawer };
+    enum DrawerIndex { presetsDrawer = 0, pluginsDrawer, midiDrawer, audioDrawer, paramsDrawer, pluginPresetsDrawer, capturesDrawer, loopsDrawer };
 
     /** Two fingers on the blocks: spread = gear view, pinch = grid. */
     struct Pinch final : public MouseListener
@@ -171,6 +173,7 @@ private:
     DrawerFrame drawer;
     PresetsPanel presetsPanel;
     PluginPresetsPanel pluginPresetsPanel;
+    LoopLibraryPanel loopLibrary;
     CapturesPanel capturesPanel;
     SlotProcessor* captureTarget = nullptr;
     PluginsPanel pluginsPanel;

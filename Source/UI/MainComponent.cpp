@@ -1,4 +1,5 @@
 #include "UI/MainComponent.h"
+#include "UI/TouchMenu.h"
 #include "Audio/OutputEq.h"
 #include "Native/NativeBlocks.h"
 #include "Audio/Tempo.h"
@@ -164,6 +165,7 @@ MainComponent::MainComponent (bool isPlugin)
 MainComponent::~MainComponent()
 {
     stopTimer();
+    TouchMenu::dismissAll();
     deviceManager.removeChangeListener (this);
     engine.removeChangeListener (this);
     scanner.onFinished = nullptr;
@@ -753,6 +755,7 @@ void MainComponent::showMenu()
                    + String (Tempo::get().getBpm(), Tempo::get().getBpm() == std::round (Tempo::get().getBpm()) ? 0 : 1) + " BPM)");
     m.addItem (15, "Metronome settings ...");
     m.addItem (16, "Looper and recording ...");
+    m.addItem (21, "Jam to a saved loop ...");
     m.addItem (11, "Save edits when switching presets", true, autoSave);
     m.addItem (18, "Keep one of each plugin loaded (faster presets, more memory)", true,
                (bool) AppSettings::get().getValue ("keepOneOfEach", true));
@@ -763,7 +766,7 @@ void MainComponent::showMenu()
     m.addItem (12, "Full screen  (F11)");
     m.addItem (13, "Crash reports and logs folder");
 
-    m.showMenuAsync (PopupMenu::Options().withMousePosition().withStandardItemHeight (Theme::menuItemHeight),
+    TouchMenu::showAtMouse (m, view.get(),
                      [safe = SafePointer<MainComponent> (this), autoSave] (int r)
     {
         if (safe == nullptr)
@@ -789,6 +792,7 @@ void MainComponent::showMenu()
             case 14: safe->view->showPluginPresets(); break;
             case 15: safe->view->openMetronome(); break;
             case 16: safe->view->openLooper(); break;
+            case 21: safe->view->showLoops(); break;
             case 18:
                 AppSettings::get().setValue ("keepOneOfEach", ! (bool) AppSettings::get().getValue ("keepOneOfEach", true));
                 safe->updateWarmPlugins();

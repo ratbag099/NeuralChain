@@ -1,5 +1,6 @@
 #include "Presets/PluginPresets.h"
 #include "Settings/AppSettings.h"
+#include "Plugins/WineBridge.h"
 
 namespace PluginPresets
 {
@@ -9,7 +10,14 @@ namespace PluginPresets
         if (custom.isNotEmpty() && File::isAbsolutePath (custom) && File (custom).isDirectory())
             return File (custom);
 
-        return File::getSpecialLocation (File::commonApplicationDataDirectory).getChildFile ("Neural DSP");
+        const auto standard = File::getSpecialLocation (File::commonApplicationDataDirectory).getChildFile ("Neural DSP");
+
+        // Linux: the plugins live in a Wine prefix (Bottles), and so does their C:\ProgramData\Neural DSP
+        if (! standard.isDirectory() && WineBridge::isSupported())
+            if (auto inBottle = WineBridge::findInBottles ("Neural DSP"); inBottle.isDirectory())
+                return inBottle;
+
+        return standard;
     }
 
     void setRootFolder (const File& f)

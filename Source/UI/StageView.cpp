@@ -62,15 +62,44 @@ void StageView::timerCallback()
     }
     else if (meters)
     {
-        repaint (0, 20, 220, 60);
-        repaint (980, 20, 220, 60);
+        const float w = designWidth();
+        repaintDesign ({ 0.0f, 20.0f, 220.0f, 60.0f });
+        repaintDesign ({ w - 220.0f, 20.0f, 220.0f, 60.0f });
     }
 
     if (const auto m = metronomeState(); m != lastMetronome)
     {
         lastMetronome = m;
-        repaint (metronomeArea);
+        repaintDesign (metronomeArea (designWidth()));
     }
+}
+
+float StageView::designWidth() const
+{
+    // full screen: the app in kiosk mode, or its window covering a whole display (e.g. Game Mode on the Steam Deck)
+    bool fullScreen = false;
+    if (auto* top = getTopLevelComponent())
+    {
+        auto& desktop = Desktop::getInstance();
+        if (desktop.getKioskModeComponent() == top)
+            fullScreen = true;
+        else if (top->isOnDesktop())
+            if (auto* display = desktop.getDisplays().getDisplayForRect (top->getScreenBounds()))
+                fullScreen = top->getScreenBounds() == display->totalArea;
+    }
+    return fullScreen ? fullScreenWidth : windowWidth;
+}
+
+AffineTransform StageView::designTransform() const
+{
+    const float w = designWidth();
+    const float s = jmax (0.01f, jmin ((float) getWidth() / w, (float) getHeight() / designHeight));
+    return AffineTransform::scale (s).translated (((float) getWidth() - w * s) * 0.5f, ((float) getHeight() - designHeight * s) * 0.5f);
+}
+
+void StageView::repaintDesign (Rectangle<float> designArea)
+{
+    repaint (designArea.transformedBy (designTransform()).getSmallestIntegerContainer().expanded (2));
 }
 
 String StageView::metronomeState() const
@@ -142,6 +171,10 @@ void StageView::paint (Graphics& g)
 {
     g.fillAll (Theme::bg);
 
+    // everything below is in design coordinates: W x 800, scaled and centred (16:10 locked in full screen)
+    const float W = designWidth(), cx = W * 0.5f;
+    g.addTransform (designTransform());
+
     // --- meters: CPU top left, output level top right
     auto bar = [&g] (Rectangle<float> r, const String& label, float value, Colour colour)
     {
@@ -155,26 +188,26 @@ void StageView::paint (Graphics& g)
     };
     bar ({ 40.0f, 34.0f, 150.0f, 24.0f }, "CPU", shownCpu, shownCpu > 0.8f ? Theme::danger : (shownCpu > 0.6f ? Theme::warn : Theme::accent));
     const float db = Decibels::gainToDecibels (shownLevel, -60.0f);
-    bar ({ 1010.0f, 34.0f, 150.0f, 24.0f }, "OUT", (db + 60.0f) / 60.0f, shownLevel >= 0.99f ? Theme::danger : Theme::accent);
+    bar ({ W - 190.0f, 34.0f, 150.0f, 24.0f }, "OUT", (db + 60.0f) / 60.0f, shownLevel >= 0.99f ? Theme::danger : Theme::accent);
 
     // --- where we are and what is playing
-    drawFittedLine (g, (getLocation ? getLocation() : String()).toUpperCase(), { 220.0f, 20.0f, 760.0f, 30.0f }, Justification::centred,
+    drawFittedLine (g, (getLocation ? getLocation() : String()).toUpperCase(), { 220.0f, 20.0f, W - 440.0f, 30.0f }, Justification::centred,
                     Theme::font (24.0f, true).withExtraKerningFactor (0.2f), Theme::dim);
     {
         const auto name = getName ? getName() : String();
         float size = 140.0f;
-        while (size > 56.0f && GlyphArrangement::getStringWidth (Theme::display (size), name) > 1150.0f)
+        while (size > 56.0f && GlyphArrangement::getStringWidth (Theme::display (size), name) > W - 50.0f)
             size -= 4.0f;
         g.setColour (Theme::text);
         g.setFont (Theme::display (size));
-        g.drawText (name, Rectangle<float> (0.0f, 46.0f, 1200.0f, 150.0f), Justification::centred, false);
+        g.drawText (name, Rectangle<float> (0.0f, 46.0f, W, 150.0f), Justification::centred, false);
     }
 
     // --- scene pill
     {
         const int scene = engine.getCurrentScene();
         const Colour c = FootController::sceneColour (scene);
-        auto r = Rectangle<float> (390.0f, 202.0f, 420.0f, 80.0f);
+        auto r = Rectangle<float> (cx - 210.0f, 202.0f, 420.0f, 80.0f);
         g.setColour (Theme::bg.interpolatedWith (c, 0.14f));
         g.fillRoundedRectangle (r, 40.0f);
         g.setColour (c);
@@ -192,11 +225,11 @@ void StageView::paint (Graphics& g)
         drawFittedLine (g, name, { x + 50.0f, r.getY(), tw + 4.0f, r.getHeight() }, Justification::centredLeft, f, Theme::text);
     }
 
-    paintMetronome (g, metronomeArea.toFloat());
-    paintChain (g, { 19.0f, 282.0f, 1162.0f, 284.0f });   // between the scene pill and the footswitches
-    paintSwitches (g, { 20.0f, 566.0f, 1160.0f, 168.0f });
+    paintMetronome (g, metronomeArea (W));
+    paintChain (g, { 19.0f, 282.0f, W - 38.0f, 284.0f });   // between the scene pill and the footswitches
+    paintSwitches (g, { 20.0f, 566.0f, W - 40.0f, 168.0f });
 
-    drawFittedLine (g, String (CharPointer_UTF8 ("TAP ANYWHERE TO CLOSE  \xc2\xb7  SWIPE FOR THE NEXT PRESET")), { 300.0f, 764.0f, 600.0f, 24.0f }, Justification::centred,
+    drawFittedLine (g, String (CharPointer_UTF8 ("TAP ANYWHERE TO CLOSE  \xc2\xb7  SWIPE FOR THE NEXT PRESET")), { cx - 300.0f, 764.0f, 600.0f, 24.0f }, Justification::centred,
                     Theme::font (15.0f, true).withExtraKerningFactor (0.12f), Theme::faint);
 }
 

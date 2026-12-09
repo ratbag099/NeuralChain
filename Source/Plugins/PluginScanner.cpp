@@ -1,5 +1,6 @@
 #include "Plugins/PluginScanner.h"
 #include "Plugins/ScanWorker.h"
+#include "Plugins/WineBridge.h"
 #include "Settings/AppSettings.h"
 
 namespace
@@ -48,6 +49,12 @@ String PluginScanner::getStatusText() const
 {
     const ScopedLock sl (statusLock);
     return statusText;
+}
+
+String PluginScanner::getBottlesSummary() const
+{
+    const ScopedLock sl (statusLock);
+    return bottlesSummary;
 }
 
 void PluginScanner::setStatus (const String& s)
@@ -349,12 +356,16 @@ PluginScanner::ScanResult PluginScanner::scanInChildProcess (const String& plugi
     const auto resultFile = AppSettings::get().getDataDir()
                                 .getChildFile ("scan-" + String::toHexString (Random::getSystemRandom().nextInt64()) + ".xml");
     bool timedOut = false;
-    const int code = runWorker (ScanWorker::flag, pluginPath, resultFile, 90000, timedOut);
+    // a plugin through yabridge starts Wine first: the first load of a bottle can take a while
+    const bool throughWine = pluginPath.contains ("/yabridge/");
+    const int timeoutS = throughWine ? 240 : 90;
+    const int code = runWorker (ScanWorker::flag, pluginPath, resultFile, timeoutS * 1000, timedOut);
 
     if (timedOut)
     {
         resultFile.deleteFile();
-        addSkipped (pluginPath, "it did not finish loading within 90 s");
+        addSkipped (pluginPath, "it did not finish loading within " + String (timeoutS) + " s"
+                                + (throughWine ? String (" (Wine / yabridge)") : String()));
         return ScanResult::crashed;
     }
 
@@ -409,7 +420,7 @@ void PluginScanner::profilePlugins()
 
         const auto profileFile = getProfileFileFor (path);
         bool timedOut = false;
-        const int code = runWorker (ScanWorker::profileFlag, path, profileFile, 180000, timedOut);
+        const int code = runWorker (ScanWorker::profileFlag, path, profileFile, path.contains ("/yabridge/") ? 300000 : 180000, timedOut);
 
         if (code == 0)
             Logger::writeToLog ("Profiled " + File (path).getFileNameWithoutExtension() + " -> " + profileFile.getFileName());
@@ -446,6 +457,24 @@ void PluginScanner::startScan (bool forceFullRescan)
 
 void PluginScanner::run()
 {
+    // Linux: plugins installed in Bottles become Linux VST3s through yabridge (~/.vst3/yabridge) - link new ones first
+    if (WineBridge::isSupported())
+    {
+        setStatus ("Linking Windows plugins from Bottles (yabridge) ...");
+        const auto summary = WineBridge::linkBottles ([this] { return threadShouldExit(); });
+        Logger::writeToLog (summary);
+        {
+            const ScopedLock sl (statusLock);
+            bottlesSummary = summary;
+        }
+        if (threadShouldExit())
+        {
+            finishedFlag = true;
+            triggerAsyncUpdate();
+            return;
+        }
+    }
+
     const auto searchPath = buildSearchPath();
     const bool onlyNeural = neuralOnly.load();
     const int numFormats = formatManager.getNumFormats();
@@ -468,6 +497,9 @@ void PluginScanner::run()
 
             if (knownList.getBlacklistedFiles().contains (path))
                 continue;
+
+            if (WineBridge::isInsideWinePrefix (path))
+                continue;   // a Windows binary inside a bottle: loaded through its yabridge copy instead
 
             if (onlyNeural)
             {
