@@ -1,4 +1,4 @@
-# NeuralChain (v0.11.1)
+# NeuralChain (v0.12.0)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
@@ -6,6 +6,28 @@ blocks (which also run natively on Linux / Steam Deck). Quad Cortex-style grid w
 and presets on six footswitches (made for the Blackstar Live Logic), a tuner, metronome, looper and recorder,
 TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+
+## New in 0.12
+
+- **Setlists.** A new footswitch mode, SETLIST (after LOOPER): switches 1-4 are the songs of the current page of
+  the active setlist, 5 / 6 = previous / next song, hold 6 = mode. The page follows the song that is playing. Make
+  and edit setlists in SETLISTS (menu: Setlists, or long-press a switch in SETLIST mode): new / rename / delete,
+  ADD CURRENT PRESET, remove, move up / down, PLAY. Saved in `setlists.xml` next to the presets folder.
+- **Expression pedal setup.** MIDI: tap a "CC > knob" line. Live view of the pedal (the CC it sends and where that
+  puts the knob), SET HEEL / SET TOE from where the pedal really stops, the curve (linear, slow start, fast start)
+  and the knob range at heel and toe (toe below heel turns it around). REMOVE MAPPING is in there now.
+- **Tails per preset.** AUDIO: "This preset's tails" - app setting, cut, or up to 1-10 s. Saved in the preset; a
+  preset change uses the setting of the preset you leave.
+- **Looper.** LONGEST LOOP: 90 s, 3 min or 5 min (more memory). A sample-rate change no longer loses the loop: it is
+  resampled and kept (stopped).
+- **Latency in the CPU box** (tap CPU in the footer): round-trip latency (interface + blocks) and each block's own.
+- **Separate processes restart a crashed plugin by themselves**: the chain is rebuilt (unsaved edits kept) instead
+  of the block staying silent - once per plugin in 30 s. No longer marked experimental in the menu.
+- **Tuner centred** on wide screens, like the stage view.
+- The two branches of a split lane are latency-compensated (the audio graph delays the shorter one); the latency
+  readout now counts the longer branch.
+- Tempo per preset: already there - the metronome box's SAVE IN PRESET stores the tempo with the preset.
+- Build: actions/checkout v5; the workflow adapts the newer Steinberg ASIO SDK to JUCE 8.0.4.
 
 ## Fixed in 0.11.1
 
@@ -391,15 +413,16 @@ powershell -ExecutionPolicy Bypass -File tools\sync-build.ps1 -Zip "$HOME\Downlo
   delay, reverb); check it against the plugin if it matters.
 - Scene changes switch pedals through the plugins' own host parameters (instant). Knobs that have no host parameter
   and the amp channel go through the plugin state, which can cause a short glitch on a scene change.
-- The two branches of the lane are not latency-compensated (Neural DSP plugins report little or no latency).
 - Controls that cannot be matched to a host parameter are applied on knob release (via the plugin state) and some
   (unknown units) are only editable in the plugin window. The first run writes `profiles\*.xml` - with those the
   matching can be tightened.
 - Chains saved by 0.1 / 0.2 (whole-plugin slots) cannot be opened in the module layout.
 - In-process hosting (the default): a plugin that crashes during playback takes the app down (a crash report is
-  written). The experimental separate-process mode avoids that but is new and untested with Neural DSP plugins.
+  written). Separate-process mode avoids that (and restarts a crashed plugin by itself) but costs a little CPU per
+  plugin and has not been tested much with Neural DSP plugins yet - try it at home before a show.
 - Metronome on its own outputs: only if the interface has them; otherwise the click plays on the main output.
-- Looper: one loop, up to 90 s, three undo levels; the loop is lost when the sample rate changes.
+- Looper: one loop, up to 90 s / 3 min / 5 min, three undo levels. A sample-rate change keeps the loop (resampled,
+  stopped) but not its undo history. 5 min takes about 575 MB at 48 kHz (twice that at 96 kHz).
 - TONE3000: needs a free TONE3000 account; searches are rate-limited by TONE3000. Favourites are marked on the
   website (the API has no way to add them).
 - Keeping one of each plugin loaded loads them on the main thread: for a few seconds after start-up the screen can
@@ -419,15 +442,3 @@ powershell -ExecutionPolicy Bypass -File tools\sync-build.ps1 -Zip "$HOME\Downlo
    - looper mode: hold switch 1 = clear, hold switch 2 = click, hold switch 3 = redo (unchanged),
      hold switch 4 = tuner
    - every mode: hold switch 5 = previous mode, hold switch 6 = next mode
-4. Tuner: show it centred in the middle of the screen, like the stage view
-5. Setlists: a new footswitch mode, similar to the presets mode - an ordered list of presets for a gig, stepped
-   through song by song instead of in banks
-6. Tempo per preset: save a tempo with each preset, so delays and the click come up at the song's tempo on load
-7. Looper: keep the loop when the sample rate changes, a longer maximum than 90 s, and save / load loops
-8. Latency compensation between the two branches of a split lane (the SlotProcessor latency tracking from 0.11.1
-   makes this easier)
-9. Expression pedal setup screen: pick the CC, set heel / toe positions and the curve, and see the pedal move live
-10. Spillover per preset: choose how long delay and reverb tails carry into the next preset
-11. On-screen CPU and latency readout: total latency and CPU per block
-12. Separate-process hosting out of experimental, so a plugin crash during a show does not take the app down
-13. CI: update actions/checkout to v5 (clears the Node.js 20 deprecation warning)
