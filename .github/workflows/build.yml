@@ -27,6 +27,13 @@ jobs:
           $header = Get-ChildItem asiosdk -Recurse -Filter asio.h | Where-Object { $_.Directory.Name -eq 'common' } | Select-Object -First 1
           if ($null -eq $header) { Write-Error "asio.h not found in the downloaded zip"; exit 1 }
           $root = $header.Directory.Parent.FullName
+          # Newer SDKs declare the IASIO driver methods with ASIOInt32 where JUCE 8.0.4 passes long.
+          # Both are 32-bit on Windows (same binary interface), so the driver header is put back to long for JUCE.
+          $drv = Join-Path $header.Directory.FullName 'iasiodrv.h'
+          if ((Test-Path $drv) -and (Select-String -Path $drv -Pattern 'ASIOInt32' -Quiet)) {
+            (Get-Content $drv -Raw) -replace '\bASIOInt32\b', 'long' | Set-Content $drv -NoNewline
+            Write-Host "iasiodrv.h: ASIOInt32 -> long (for JUCE 8.0.4)"
+          }
           "ASIO_SDK_DIR=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "ASIO SDK: $root"
 
