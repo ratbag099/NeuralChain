@@ -1,11 +1,14 @@
 #pragma once
 #include "Common.h"
 #include "Audio/ChainEngine.h"
+#include <bitset>
 
 /** The six footswitches - on screen and on a MIDI foot controller such as the Blackstar Live Logic.
 
     Live Logic setup (rear MODE switch):
-      CUSTOM mode - switches 1-6 send CC 0-5 (factory default). Set them to MOMENTARY in the Live Logic editor so
+      CUSTOM mode - switches 1-6 send CC 0-5 (factory default; some units / editor setups send CC 1-6 - NeuralChain
+                    notices that from the first press of switch 6 and shifts its mapping, and MIDI > LEARN SWITCHES
+                    teaches it any other numbers). Set them to MOMENTARY in the Live Logic editor so
                     NeuralChain sees press and release and can tell a tap from a hold. (TOGGLE also works: every
                     message counts as a tap, holds are not available.)
       PATCH mode  - switches 1-4 send program changes in banks of four, 5 / 6 = bank down / up. NeuralChain loads
@@ -79,8 +82,8 @@ public:
     std::function<bool()> isTunerOpen;
     std::function<void (int sw)> onSwitchMenu;    // long-press of an on-screen switch without a hold action
 
-    /** Plugin version: MIDI from the DAW track (any thread, like a MIDI input). */
-    void handleHostMidi (const MidiMessage& m)    { handleIncomingMidiMessage (nullptr, m); }
+    /** Plugin version: MIDI from the DAW track. Called from the audio thread only: no locks, no allocation. */
+    void handleHostMidi (const MidiMessage& m);
 
     // MIDI setup
     Config& getConfig() noexcept                  { return config; }
@@ -92,6 +95,18 @@ public:
     String getLastMessageText() const;
     bool hasLiveLogic() const;
 
+    /** Sets switch 'sw' (0-5) to a CC by hand. */
+    void setSwitchCC (int sw, int cc);
+
+    /** LEARN SWITCHES: press the controller's switches 1 to 6 in turn; each one's CC becomes that switch's. */
+    void startLearningSwitches();
+    void stopLearningSwitches();
+    /** The switch (0-5) waiting for its press, -1 when not learning. */
+    int getLearningSwitch() const noexcept        { return learnStep; }
+
+    /** Shown to the user (e.g. "Footswitches: the controller sends CC 1-6 - mapping shifted"). */
+    std::function<void (const String&)> onMessage;
+
 private:
     void handleIncomingMidiMessage (MidiInput*, const MidiMessage&) override;
     void handleAsyncUpdate() override;
@@ -100,12 +115,20 @@ private:
     void tap (int sw);
     bool holdAction (int sw, bool fromScreen);
     void loadConfig();
+    bool learnSwitch (int cc, int value);
+    void checkOneBasedController (int cc, int value);
 
     AudioDeviceManager& deviceManager;
     ChainEngine& engine;
     Config config;
     Mode mode = Mode::scenes;
     int browseBank = 0;
+    int learnStep = -1;
+    std::array<int, numSwitches> learned {};   // CCs taught so far - used only once all six are in
+    int learnPending = -1;                     // momentary: the CC pressed, waiting for its release
+    std::bitset<128> learnPedals;              // CCs that sent in-between values while learning: pedals, not switches
+    bool ccsFromSettings = false;   // the user (or a learn) set the switch CCs - never shifted automatically
+    int oneBasedProbe = 0;          // 1: CC 6 went to 127 (a switch press?), waiting for its 0
 
     struct Held { bool down = false; bool holdFired = false; bool fromScreen = false; uint32 since = 0; };
     std::array<Held, numSwitches> held;
@@ -113,6 +136,12 @@ private:
     CriticalSection lock;
     std::vector<MidiMessage> queue;
     String lastMessage;
+
+    // MIDI from the DAW (plugin version): the audio thread is the only writer, the message thread the only reader
+    struct ShortMessage { uint8 bytes[3] {}; int size = 0; };
+    static constexpr int hostFifoSize = 256;
+    AbstractFifo hostFifo { hostFifoSize };
+    std::array<ShortMessage, hostFifoSize> hostMessages;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FootController)
 };

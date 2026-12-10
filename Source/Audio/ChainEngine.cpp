@@ -389,6 +389,10 @@ void ChainEngine::connectChain (const std::vector<Block>& set, int side, bool pa
                 graph.addConnection ({ { f->nodeID, ch }, { to->nodeID, ch } }, UpdateKind::async);
     };
 
+    // a block whose plugin changes its latency while running: rebuild, so latency compensation catches up
+    for (auto& b : set)
+        if (b.proc != nullptr && ! b.proc->onLatencyChanged)
+            b.proc->onLatencyChanged = [this] { rebuildConnections(); };
 
     for (int p = 0; p < numPaths; ++p)
     {

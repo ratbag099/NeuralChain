@@ -106,6 +106,9 @@ Tone3000::Response Tone3000::request (const String& method, const String& pathOr
         saveTo->getParentDirectory().createDirectory();
         const auto temp = saveTo->getSiblingFile (saveTo->getFileName() + ".part");
         temp.deleteFile();
+        const auto expected = stream->getTotalLength();   // -1 when the server does not say
+        int64 written = 0;
+        bool writeOk = false;
         {
             FileOutputStream out (temp);
             if (! out.openedOk())
@@ -113,10 +116,23 @@ Tone3000::Response Tone3000::request (const String& method, const String& pathOr
                 r.error = "Could not write " + saveTo->getFullPathName();
                 return r;
             }
-            out.writeFromInputStream (*stream, -1);
+            written = out.writeFromInputStream (*stream, -1);
+            out.flush();
+            writeOk = out.getStatus().wasOk();
         }
-        if (temp.getSize() <= 0 || ! temp.moveFileTo (*saveTo))
+
+        if (! writeOk)
+            r.error = "Could not write " + saveTo->getFullPathName() + " (disk full?)";
+        else if (written <= 0)
             r.error = "The download was empty.";
+        else if (expected > 0 && written != expected)
+            r.error = "The download was cut off (" + String (written) + " of " + String (expected)
+                      + " bytes) - check the internet connection and try again.";
+        else if (! temp.moveFileTo (*saveTo))
+            r.error = "Could not write " + saveTo->getFullPathName();
+
+        if (r.error.isNotEmpty())
+            temp.deleteFile();
         return r;
     }
 

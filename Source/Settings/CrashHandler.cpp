@@ -48,6 +48,9 @@ namespace
     char gLogPath[1024] = {};
     char gVersion[64] = {};
 
+    // only the standalone app calls install(): in a host (plugin build) or a worker, reassert() must not take over
+    std::atomic<bool> gInstalled { false };
+
     constexpr size_t reportCapacity = 96 * 1024;
     char gReport[reportCapacity];
     size_t gReportLen = 0;
@@ -392,6 +395,7 @@ void install (const std::string& crashDirUtf8, const std::string& logFileUtf8, c
     snprintf (gHeartbeat[0], heartbeatCapacity, "(no heartbeat yet)");
 
     SetUnhandledExceptionFilter (crashFilter);
+    gInstalled = true;
     std::set_terminate (terminateHandler);
     std::signal (SIGABRT, abortSignalHandler);
     _set_invalid_parameter_handler (invalidParameterHandler);
@@ -403,6 +407,9 @@ void install (const std::string& crashDirUtf8, const std::string& logFileUtf8, c
 
 bool reassert()
 {
+    if (! gInstalled)
+        return false;
+
     auto previous = SetUnhandledExceptionFilter (crashFilter);
     return previous != nullptr && previous != crashFilter;
 }

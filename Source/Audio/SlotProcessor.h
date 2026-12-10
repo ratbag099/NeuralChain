@@ -9,13 +9,20 @@
 
     If the plugin could not be loaded the slot stays as a pass-through placeholder that keeps the saved state,
     so nothing is lost when the chain is saved again. All non-audio methods are for the message thread. */
-class SlotProcessor final : public AudioProcessor
+class SlotProcessor final : public AudioProcessor,
+                            private AudioProcessorListener,
+                            private AsyncUpdater
 {
 public:
     SlotProcessor (const ModuleSpec& spec,
                    std::unique_ptr<AudioPluginInstance> pluginInstance,
                    const String& errorText,
                    MemoryBlock savedState);
+    ~SlotProcessor() override;
+
+    /** Called (message thread) after the plugin changed its latency while running, e.g. a NAM capture with another
+        sample rate was loaded. The graph has to rebuild so latency compensation uses the new value. */
+    std::function<void()> onLatencyChanged;
 
     /** A block that shares the plugin instance of a neighbouring block (see "Shared instances" below). */
     static std::unique_ptr<SlotProcessor> makeGuest (const ModuleSpec&, MemoryBlock state);
@@ -185,6 +192,11 @@ private:
     std::atomic<int64> tailSamples { 0 };
     void runInner (AudioBuffer<float>&, MidiBuffer&);
     AudioBuffer<float> dry;
+
+    // the inner plugin reports latency changes here (any thread); handled on the message thread
+    void audioProcessorParameterChanged (AudioProcessor*, int, float) override {}
+    void audioProcessorChanged (AudioProcessor*, const ChangeDetails&) override;
+    void handleAsyncUpdate() override;
 
     AudioBuffer<float> scratch;
     int innerChannels = 2;

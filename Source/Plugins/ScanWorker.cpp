@@ -22,6 +22,7 @@ namespace ScanWorker
             case 0xC00000FDu: return "stack overflow while loading";
             case 0xC0000374u: return "heap corruption while loading";
             case 3u:          return "the plugin called abort()";
+            case (uint32) resultWriteFailed: return "the scanner could not write its result file";
             default:          return "the scanner process ended with code 0x" + String::toHexString ((int) code);
         }
     }
@@ -42,7 +43,7 @@ namespace ScanWorker
         for (auto* d : found)
             root.addChildElement (d->createXml().release());
 
-        return root.writeTo (resultFile) ? 0 : 3;
+        return root.writeTo (resultFile) ? 0 : resultWriteFailed;
     }
 
     static void collectAttributes (XmlElement& e, StringArray& out)
@@ -148,7 +149,7 @@ namespace ScanWorker
             }
         }
 
-        return root.writeTo (resultFile) ? 0 : 3;
+        return root.writeTo (resultFile) ? 0 : resultWriteFailed;
     }
 
     int run (const String& commandLine)

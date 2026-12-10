@@ -15,9 +15,40 @@ SlotProcessor::SlotProcessor (const ModuleSpec& s,
       pendingState (std::move (savedState))
 {
     if (inner != nullptr)
+    {
         binding = std::make_unique<ParamBinding> (*inner);
+        inner->addListener (this);
+    }
 
     refreshModel();
+}
+
+SlotProcessor::~SlotProcessor()
+{
+    if (inner != nullptr)
+        inner->removeListener (this);
+    cancelPendingUpdate();
+}
+
+void SlotProcessor::audioProcessorChanged (AudioProcessor*, const ChangeDetails& details)
+{
+    if (details.latencyChanged)
+        triggerAsyncUpdate();
+}
+
+void SlotProcessor::handleAsyncUpdate()
+{
+    if (inner == nullptr)
+        return;
+
+    const int latency = inner->getLatencySamples();
+    if (latency == getLatencySamples())
+        return;
+
+    Logger::writeToLog (getName() + ": latency changed to " + String (latency) + " samples");
+    setLatencySamples (latency);
+    if (onLatencyChanged)
+        onLatencyChanged();
 }
 
 std::unique_ptr<SlotProcessor> SlotProcessor::makeGuest (const ModuleSpec& s, MemoryBlock state)

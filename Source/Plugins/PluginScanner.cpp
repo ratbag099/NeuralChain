@@ -385,6 +385,13 @@ PluginScanner::ScanResult PluginScanner::scanInChildProcess (const String& plugi
 
     resultFile.deleteFile();
 
+    if (code == ScanWorker::resultWriteFailed)
+    {
+        // our own problem (disk full, file locked by an antivirus ...), not the plugin's: try again next scan
+        Logger::writeToLog ("Plugin scan result could not be written for " + pluginPath);
+        return ScanResult::retry;
+    }
+
     if (code < 0 || code == 1 || code == 2)
         return ScanResult::failed;   // cancelled, or a clean exit with nothing loadable
 

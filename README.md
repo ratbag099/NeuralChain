@@ -1,4 +1,4 @@
-# NeuralChain (v0.11)
+# NeuralChain (v0.11.1)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
@@ -6,6 +6,13 @@ blocks (which also run natively on Linux / Steam Deck). Quad Cortex-style grid w
 and presets on six footswitches (made for the Blackstar Live Logic), a tuner, metronome, looper and recorder,
 TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+
+## Fixed in 0.11.1
+
+- **Footswitches one off** (pedal switch 1 worked switch 2 ... switch 5 worked switch 6): the Live Logic sent CC 1-6
+  while NeuralChain listened on its factory CC 0-5. The first clean press of switch 6 (CC 6, on / off) now shifts the
+  mapping to CC 1-6 and says so; a mapping you set yourself is never changed. New **LEARN SWITCHES** in MIDI: press
+  the pedal's switches 1 to 6 in turn and each one's CC is taken.
 
 ## New in 0.11
 
@@ -258,7 +265,9 @@ Six footswitches, the same on screen and on the Live Logic (tap = press and rele
 ### Blackstar Live Logic setup
 
 1. Connect it by USB - NeuralChain enables it automatically (MIDI drawer shows the inputs and the last message).
-2. Rear MODE switch to **CUSTOM**: the six switches send CC 0-5 (factory default), which NeuralChain uses.
+2. Rear MODE switch to **CUSTOM**: the six switches send CC 0-5 (factory default), which NeuralChain uses. If yours
+   send CC 1-6 instead, NeuralChain notices on the first press of switch 6 and shifts its mapping; for any other
+   numbers, MIDI > **LEARN SWITCHES** and press switches 1 to 6.
 3. In the Live Logic editor set the six switches to **Momentary** (ON 127 / OFF 0) so taps and holds can be told
    apart. With Toggle every message counts as a tap and holds are not available (set TOGGLE in the MIDI drawer).
 4. **PATCH** mode works too: switches 1-4 send program changes in banks of four and 5 / 6 change the bank - program

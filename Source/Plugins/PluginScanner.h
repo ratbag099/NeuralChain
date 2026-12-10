@@ -47,7 +47,7 @@ public:
 
 private:
     enum class VendorHint { yes, no, unknown };
-    enum class ScanResult { ok, failed, crashed };
+    enum class ScanResult { ok, failed, crashed, retry };   // retry: our side failed - not blacklisted or ignored
 
     void run() override;
     void handleAsyncUpdate() override;

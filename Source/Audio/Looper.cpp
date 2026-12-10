@@ -187,6 +187,7 @@ void Looper::prepare (double sampleRate, int)
     playGain = 0.0f;
     stopping = false;
     closeAt = -1;
+    stopWhenClosed = false;
 }
 
 //==============================================================================
@@ -337,12 +338,13 @@ void Looper::handle (int command)
     {
         case cmdMain:
             if (s == State::empty && syncToClick.load())       arm (Arm::record);
-            else if (s == State::empty)                        { recPos = 0; closeAt = -1; state = (int) State::recording; }
+            else if (s == State::empty)                        { recPos = 0; closeAt = -1; stopWhenClosed = false; state = (int) State::recording; }
             else if (s == State::stopped && syncToClick.load()) arm (Arm::play);
             else if (s == State::recording)
             {
                 if (locked())
                 {
+                    stopWhenClosed = false;   // PLAY after a pending STOP: play on at the bar line instead
                     closeAt = lockedLength (recPos.load());
                     if (closeAt <= recPos.load())
                         closeLoop (closeAt);   // just past a bar line: close now (the extra ms are dropped)
@@ -360,7 +362,22 @@ void Looper::handle (int command)
         case cmdStop:
             if (s == State::recording)
             {
-                closeLoop (locked() ? jmin (lockedLength (recPos.load()), recPos.load()) : recPos.load());
+                if (locked())
+                {
+                    // locked to the tempo: keep recording to the bar line (whole bars), then stop there
+                    closeAt = lockedLength (recPos.load());
+                    if (closeAt > recPos.load())
+                    {
+                        stopWhenClosed = true;
+                        break;
+                    }
+                    closeLoop (closeAt);   // just past a bar line: close now (the extra ms are dropped)
+                }
+                else
+                {
+                    closeLoop (recPos.load());
+                }
+
                 if ((State) state.load() == State::playing) { state = (int) State::stopped; stopping = true; }
             }
             else if (s == State::playing || s == State::overdubbing)
@@ -389,6 +406,7 @@ void Looper::handle (int command)
             playGain = 0.0f;
             stopping = false;
             closeAt = -1;
+            stopWhenClosed = false;
             break;
 
         case cmdUndo:
@@ -498,6 +516,7 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible, double ppqStart)
             {
                 rp = 0;
                 closeAt = -1;
+                stopWhenClosed = false;
                 state = (int) State::recording;
             }
             else if (armed == Arm::play && loopLength.load() > 0)
@@ -531,6 +550,12 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible, double ppqStart)
             recPos = rp;
             closeLoop (rp);   // the bar ended (locked) or the buffer is full: the loop closes by itself
             pos = 0;
+            if (stopWhenClosed && (State) state.load() == State::playing)
+            {
+                state = (int) State::stopped;   // STOP was pressed before the bar line
+                stopping = true;
+            }
+            stopWhenClosed = false;
             continue;
         }
 
@@ -706,5 +731,6 @@ String Looper::load (const File& file)
     playGain = 0.0f;
     stopping = false;
     closeAt = -1;
+    stopWhenClosed = false;
     return {};
 }

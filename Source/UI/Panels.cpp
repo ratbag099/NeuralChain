@@ -428,12 +428,21 @@ MidiPanel::MidiPanel (FootController& f, ChainEngine& e) : foot (f), engine (e)
     channelBox.onChange = [this] { foot.getConfig().channel = channelBox.getSelectedId() - 1; foot.saveConfig(); };
     addAndMakeVisible (channelBox);
 
+    // press the controller's switches 1-6 in turn
+    learnButton.setFontSize (15.0f);
+    learnButton.onClick = [this]
+    {
+        if (foot.getLearningSwitch() >= 0) foot.stopLearningSwitches();
+        else                               foot.startLearningSwitches();
+    };
+    addAndMakeVisible (learnButton);
+
     for (int i = 0; i < FootController::numSwitches; ++i)
     {
         auto* b = ccBoxes.add (new ComboBox());
         for (int cc = 0; cc < 128; ++cc)
             b->addItem ("CC " + String (cc), cc + 1);
-        b->onChange = [this, b, i] { foot.getConfig().ccs[(size_t) i] = b->getSelectedId() - 1; foot.saveConfig(); };
+        b->onChange = [this, b, i] { foot.setSwitchCC (i, b->getSelectedId() - 1); };
         addAndMakeVisible (b);
     }
 
@@ -486,6 +495,7 @@ void MidiPanel::refresh()
     switchType.setSelected (c.toggleSwitches ? 1 : 0);
     pcButton.setToggleState (c.programChangeLoadsPreset, dontSendNotification);
     clockButton.setToggleState (c.clockSetsTempo, dontSendNotification);
+    updateLearnButton();
 
     refreshMaps();
     resized();
@@ -516,8 +526,17 @@ void MidiPanel::refreshMaps()
     resized();
 }
 
+void MidiPanel::updateLearnButton()
+{
+    const int step = foot.getLearningSwitch();
+    learnButton.setButtonText (step >= 0 ? "PRESS SWITCH " + String (step + 1) + "  (TAP TO STOP)" : String ("LEARN SWITCHES"));
+    learnButton.setFilled (step >= 0);
+}
+
 void MidiPanel::timerCallback()
 {
+    updateLearnButton();
+
     const auto text = foot.getLastMessageText();
     if (text != shownMessage)
     {
@@ -547,7 +566,12 @@ void MidiPanel::resized()
     }
 
     auto s = setupArea.withTrimmedTop (34);
-    channelBox.setBounds (s.removeFromTop (44).removeFromLeft (200));
+    {
+        auto row = s.removeFromTop (44);
+        channelBox.setBounds (row.removeFromLeft (170));
+        row.removeFromLeft (10);
+        learnButton.setBounds (row);
+    }
     s.removeFromTop (10);
     auto ccRow1 = s.removeFromTop (44);
     s.removeFromTop (6);
@@ -614,9 +638,10 @@ void MidiPanel::paint (Graphics& g)
     info.removeFromTop (8);
     g.setColour (Theme::dim);
     g.setFont (Theme::font (14.0f));
-    g.drawFittedText (String ("Blackstar Live Logic: set the rear switch to CUSTOM (switches send CC 0-5) and set the switches to "
-                              "MOMENTARY in the Live Logic editor - then a hold of switch 5 opens the tuner and a hold of switch 6 "
-                              "changes the mode. PATCH mode also works: its program changes load presets (bank x 4 + switch)."),
+    g.drawFittedText (String ("Blackstar Live Logic: set the rear switch to CUSTOM and the switches to MOMENTARY in the Live Logic "
+                              "editor. Switch 1 on the pedal should light switch 1 here - if not, tap LEARN SWITCHES and press "
+                              "the pedal's switches 1 to 6. A hold of switch 5 opens the tuner, a hold of switch 6 changes the mode. "
+                              "PATCH mode also works: its program changes load presets (bank x 4 + switch)."),
                       info, Justification::topLeft, 7);
 }
 

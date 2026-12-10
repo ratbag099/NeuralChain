@@ -219,6 +219,7 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
     foot.onToggleTuner = [this] { toggleTuner(); };
     foot.isTunerOpen = [this] { return isTunerOpen(); };
     foot.onSwitchMenu = [this] (int sw) { showSwitchMenu (sw); };
+    foot.onMessage = [this] (const String& m) { showMessage (m, 8000); };
     foot.onToggleMetronome = [] { Metronome::get().toggle(); };
     foot.onSaveLoop = [this] { saveLoop(); };
     foot.onToggleRecording = [this] { toggleRecording(); };
@@ -242,6 +243,7 @@ AppView::~AppView()
     foot.onToggleTuner = nullptr;
     foot.isTunerOpen = nullptr;
     foot.onSwitchMenu = nullptr;
+    foot.onMessage = nullptr;
     foot.onToggleMetronome = nullptr;
     foot.onSaveLoop = nullptr;
     foot.onToggleRecording = nullptr;

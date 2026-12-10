@@ -15,10 +15,14 @@ namespace ScanWorker
     inline constexpr const char* profileFlag = "--profile-plugin";
     inline constexpr int profileVersion = 1;
 
+    /** Exit code for "the result file could not be written". Not 3: that is what abort() exits with, which counts as
+        a crash and gets the plugin skipped. */
+    inline constexpr int resultWriteFailed = 4;
+
     bool isWorkerCommandLine (const String& commandLine);
 
     /** Entry point of the worker process. Exit code: 0 = ok (xml written), 1 = nothing loadable in that file,
-        2 = bad arguments, 3 = could not write the result. */
+        2 = bad arguments, 4 = could not write the result (resultWriteFailed). */
     int run (const String& commandLine);
 
     /** Human readable meaning of a worker exit code (for the "skipped plugins" list and the log). */

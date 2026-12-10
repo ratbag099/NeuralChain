@@ -15,7 +15,8 @@ namespace CrashHandler
     void install (const std::string& crashDirUtf8, const std::string& logFileUtf8, const std::string& versionUtf8);
 
     /** Plugins sometimes replace the process-wide exception filter. Call this regularly to put ours back.
-        Returns true if something else had replaced it. */
+        Returns true if something else had replaced it. Does nothing unless install() was called (so never in the
+        plugin build, where the process belongs to the DAW). */
     bool reassert();
 
     /** Text that is copied into the next crash report (latest state of the app). Thread-safe. */

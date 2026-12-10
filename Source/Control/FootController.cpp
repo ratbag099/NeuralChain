@@ -27,6 +27,7 @@ void FootController::loadConfig()
 {
     auto& s = AppSettings::get();
     config.channel = (int) s.getValue ("midiChannel", 0);
+    ccsFromSettings = (bool) s.getValue ("midiSwitchCCsSet", false);
     for (int i = 0; i < numSwitches; ++i)
         config.ccs[(size_t) i] = (int) s.getValue ("midiSwitchCC" + String (i + 1), i);
     config.toggleSwitches = (bool) s.getValue ("midiToggleSwitches", false);
@@ -41,6 +42,7 @@ void FootController::saveConfig()
     s.setValue ("midiChannel", config.channel);
     for (int i = 0; i < numSwitches; ++i)
         s.setValue ("midiSwitchCC" + String (i + 1), config.ccs[(size_t) i]);
+    s.setValue ("midiSwitchCCsSet", ccsFromSettings);
     s.setValue ("midiToggleSwitches", config.toggleSwitches);
     s.setValue ("midiHoldMs", config.holdMs);
     s.setValue ("midiPcLoadsPreset", config.programChangeLoadsPreset);
@@ -131,12 +133,56 @@ void FootController::handleIncomingMidiMessage (MidiInput* source, const MidiMes
     triggerAsyncUpdate();
 }
 
+void FootController::handleHostMidi (const MidiMessage& m)
+{
+    if (m.isMidiClock())
+    {
+        if (config.clockSetsTempo)
+            Tempo::get().clockTick (Time::getMillisecondCounterHiRes());
+        return;
+    }
+
+    // only short messages matter here (CC, program change); SysEx and the like are ignored
+    const int size = m.getRawDataSize();
+    if (size <= 0 || size > 3 || m.isActiveSense() || m.isMidiStart() || m.isMidiStop() || m.isMidiContinue())
+        return;
+
+    const auto scope = hostFifo.write (1);
+    if (scope.blockSize1 == 0)
+        return;   // the message thread is far behind: drop it rather than block the audio
+
+    auto& slot = hostMessages[(size_t) scope.startIndex1];
+    std::memcpy (slot.bytes, m.getRawData(), (size_t) size);
+    slot.size = size;
+    triggerAsyncUpdate();
+}
+
 void FootController::handleAsyncUpdate()
 {
     std::vector<MidiMessage> pending;
     {
         const ScopedLock sl (lock);
         pending.swap (queue);
+    }
+
+    {
+        const auto scope = hostFifo.read (hostFifo.getNumReady());
+        auto take = [&] (int start, int count)
+        {
+            for (int i = 0; i < count; ++i)
+            {
+                const auto& s = hostMessages[(size_t) (start + i)];
+                pending.emplace_back (s.bytes, s.size);
+            }
+        };
+        take (scope.startIndex1, scope.blockSize1);
+        take (scope.startIndex2, scope.blockSize2);
+
+        if (scope.blockSize1 + scope.blockSize2 > 0)
+        {
+            const ScopedLock sl (lock);
+            lastMessage = "DAW:  " + pending.back().getDescription();
+        }
     }
 
     for (auto& m : pending)
@@ -167,6 +213,11 @@ void FootController::handleMessage (const MidiMessage& m)
     const int cc = m.getControllerNumber();
     const int value = m.getControllerValue();
 
+    if (learnSwitch (cc, value))
+        return;
+
+    checkOneBasedController (cc, value);
+
     for (int sw = 0; sw < numSwitches; ++sw)
         if (config.ccs[(size_t) sw] == cc)
         {
@@ -180,6 +231,132 @@ void FootController::handleMessage (const MidiMessage& m)
         }
 
     engine.handleExpressionCC (cc, value);
+}
+
+//==============================================================================
+void FootController::setSwitchCC (int sw, int cc)
+{
+    if (! isPositiveAndBelow (sw, numSwitches))
+        return;
+    config.ccs[(size_t) sw] = cc;
+    ccsFromSettings = true;   // chosen by hand: never shifted automatically
+    saveConfig();
+}
+
+void FootController::startLearningSwitches()
+{
+    learnStep = 0;
+    learned = config.ccs;
+    learnPending = -1;
+    learnPedals.reset();
+    for (auto& h : held)
+        h = {};
+    sendChangeMessage();
+}
+
+void FootController::stopLearningSwitches()
+{
+    // stopped part way: nothing learned so far is used (a half-learned set could map two switches to one CC)
+    learnStep = -1;
+    learnPending = -1;
+    sendChangeMessage();
+}
+
+bool FootController::learnSwitch (int cc, int value)
+{
+    if (learnStep < 0)
+        return false;
+
+    if (! isPositiveAndBelow (cc, 128))
+        return true;
+
+    // An expression pedal moving sends in-between values; a switch sends 127 / 0 (or one fixed "on" value).
+    // A CC seen with an in-between value twice in a row is a pedal and is never learned.
+    if (value > 0 && value < 127 && learnPending == cc)
+        learnPedals.set ((size_t) cc);
+    if (learnPedals[(size_t) cc])
+    {
+        learnPending = -1;
+        return true;
+    }
+
+    int taught = -1;
+    if (config.toggleSwitches)
+    {
+        // a toggle sends one message per press: only the end values count
+        if (value == 0 || value == 127)
+            taught = cc;
+        else
+            learnPending = cc;   // in-between: wait and see whether another one follows (a pedal)
+    }
+    else
+    {
+        // momentary: a press (>= 64) followed by its release (< 64) on the same CC teaches it
+        if (value >= 64)
+            learnPending = cc;
+        else if (learnPending == cc)
+            taught = cc;
+        else
+            learnPending = -1;
+    }
+
+    if (taught < 0)
+        return true;
+
+    learnPending = -1;
+    for (int i = 0; i < learnStep; ++i)
+        if (learned[(size_t) i] == taught)
+            return true;   // already taken by an earlier switch
+
+    learned[(size_t) learnStep] = taught;
+    Logger::writeToLog ("Footswitch " + String (learnStep + 1) + " learned: CC " + String (taught));
+
+    if (++learnStep >= numSwitches)
+    {
+        learnStep = -1;
+        config.ccs = learned;
+        ccsFromSettings = true;
+        saveConfig();   // also tells the MIDI panel
+        if (onMessage)
+            onMessage ("Footswitches learned: CC " + String (config.ccs[0]) + ", " + String (config.ccs[1]) + ", " + String (config.ccs[2])
+                       + ", " + String (config.ccs[3]) + ", " + String (config.ccs[4]) + ", " + String (config.ccs[5]));
+    }
+    else
+    {
+        sendChangeMessage();
+    }
+    return true;
+}
+
+void FootController::checkOneBasedController (int cc, int value)
+{
+    // The default mapping is the Live Logic's factory CC 0-5. A controller that numbers its switches CC 1-6 makes
+    // every switch act one to the right (switch 1 -> 2 ...) and its switch 6 sends CC 6, which no switch has. A clean
+    // press and release of CC 6 (127, then 0, nothing in between - not an expression pedal) gives it away: shift
+    // the mapping to CC 1-6. Only while the mapping is the untouched default.
+    if (ccsFromSettings || config.toggleSwitches || config.ccs != Config().ccs || cc != 6)
+        return;
+
+    if (value == 127)
+    {
+        oneBasedProbe = 1;
+        return;
+    }
+
+    if (value == 0 && oneBasedProbe == 1)
+    {
+        for (int i = 0; i < numSwitches; ++i)
+            config.ccs[(size_t) i] = i + 1;
+        ccsFromSettings = true;
+        saveConfig();
+        Logger::writeToLog ("Footswitches: the controller sends CC 1-6 - switch mapping shifted to CC 1-6");
+        if (onMessage)
+            onMessage ("Footswitches: your controller sends CC 1-6 - NeuralChain now maps them to switches 1-6. "
+                       "Press switch 6 again.");
+        return;
+    }
+
+    oneBasedProbe = 0;   // anything else on CC 6: a pedal or a knob, not a switch
 }
 
 //==============================================================================
@@ -509,7 +686,6 @@ FootController::SwitchInfo FootController::describe (int sw) const
 
     if (sw == 3 && hasLiveLogic()) info.hold = "HOLD: CLICK";
     if (sw == 4) info.hold = "HOLD: TUNER";
-    if (sw == 5 && mode == Mode::looper) info.hold = "TAP / HOLD";
     if (sw == 5) info.hold = mode == Mode::presets ? "HOLD: MODE" : "TAP / HOLD";
 
     return info;

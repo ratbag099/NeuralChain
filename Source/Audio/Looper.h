@@ -154,6 +154,7 @@ private:
     struct Job { int layer = -1; bool merge = false; int pos = 0; };
     std::vector<Job> jobs;       // cleaning queue (reserved, no allocation while playing)
     int closeAt = -1;            // locked loop: recording ends here
+    bool stopWhenClosed = false; // locked loop: STOP was pressed while recording - stop once it closes at the bar
     int blendRemaining = 0, blendLength = 0;
     float playGain = 0.0f;
     bool stopping = false;

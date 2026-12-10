@@ -117,12 +117,14 @@ private:
     OwnedArray<BarButton> deviceButtons;
     ComboBox channelBox;
     OwnedArray<ComboBox> ccBoxes;
+    BarButton learnButton { "LEARN SWITCHES" };
     SegmentedControl switchType { { "MOMENTARY", "TOGGLE" } };
     BarButton pcButton { "PROGRAM CHANGE LOADS PRESETS", true }, clockButton { "MIDI CLOCK SETS TEMPO", true };
     BarButton holdLess { "-" }, holdMore { "+" };
     OwnedArray<BarButton> mapButtons;
     Rectangle<int> devicesArea, setupArea, mapsArea, holdArea;
     String shownMessage;
+    void updateLearnButton();
 };
 
 //==============================================================================
