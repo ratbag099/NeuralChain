@@ -137,6 +137,12 @@ public:
     void setParallelLoading (bool on)                            { parallelLoading = on; }
     void setSpillover (bool on)                                  { spillover = on; SlotProcessor::tailSpillEnabled = on; }
 
+    /** Spillover of this preset (saved in it), used when changing away from it: -1 = the app setting (tails ring out
+        up to maxSpillSeconds), 0 = its tails are cut, n = they ring out for at most n seconds. */
+    static constexpr int maxSpillSeconds = 10;
+    int getPresetSpillSeconds() const noexcept                   { return presetSpill; }
+    void setPresetSpillSeconds (int seconds)                     { presetSpill = jlimit (-1, maxSpillSeconds, seconds); markDirty(); }
+
     /** Metronome click on its own outputs: 0 = main output, 1 = 3/4, 2 = 5/6, 3 = 7/8. Falls back to the main output
         when the interface has no such outputs (or they are not enabled in the audio settings). */
     void setClickOutput (int pair);
@@ -202,6 +208,8 @@ public:
     float getTotalPluginCpu() const;
     /** CPU of the whole audio callback (0..1), as the device manager measures it. */
     float getAudioCpu() const                                    { return (float) deviceManager.getCpuUsage(); }
+    /** The open audio device (nullptr when there is none, e.g. inside a DAW). */
+    AudioIODevice* getAudioDevice() const                        { return deviceManager.getCurrentAudioDevice(); }
     /** Blocks whose plugin is processing audio right now (not bypassed or asleep). */
     int getNumProcessingBlocks() const;
 
@@ -367,6 +375,9 @@ private:
     std::set<int> promoting;             // guests that are getting an instance of their own
     bool shareInstances = true, regroupPending = false, gapless = true, spillover = true, autoArrange = true;
     bool parallelLoading = false;
+    int presetSpill = -1;                // this preset's tail length (see getPresetSpillSeconds)
+    int outgoingSpill = -1;              // ... of the preset being changed away from
+    int spillMaxTicks = maxSpillSeconds * 10;   // the running spillover's limit (100 ms ticks)
 
     /** An instance started early for a load item (parallel loading). */
     struct Prefetch

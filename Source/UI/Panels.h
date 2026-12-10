@@ -143,7 +143,7 @@ private:
     ChainEngine& engine;
     AudioDeviceSelectorComponent selector;
     SegmentedControl inputMode { { "INPUT 1", "INPUT 2", "STEREO" } };
-    std::unique_ptr<KnobComponent> inGain, in2Gain, path2Gain, refPitch, pan1, pan2, sparesKnob;
+    std::unique_ptr<KnobComponent> inGain, in2Gain, path2Gain, refPitch, pan1, pan2, sparesKnob, tailsKnob;
     BarButton shareButton { "SHARE INSTANCES", true }, gaplessButton { "GAPLESS PRESET CHANGES", true };
     BarButton spillButton { "SPILLOVER (TAILS RING OUT)", true }, arrangeButton { "ARRANGE TO SHARE", true };
 };

@@ -1813,6 +1813,8 @@ std::unique_ptr<XmlElement> ChainEngine::createXml() const
     xml->setAttribute ("editScope", editScope == EditScope::thisScene ? "scene" : "all");
     xml->setAttribute ("rigLinked", rigLinked);
     xml->setAttribute ("rigGrouped", rigGrouped);
+    if (presetSpill >= 0)
+        xml->setAttribute ("spillSeconds", presetSpill);
 
     for (int p = 0; p < numPaths; ++p)
     {
@@ -1905,6 +1907,7 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
     editScope = xml.getStringAttribute ("editScope", "scene") == "all" ? EditScope::allScenes : EditScope::thisScene;
     rigLinked = xml.getBoolAttribute ("rigLinked", true);
     rigGrouped = xml.getBoolAttribute ("rigGrouped", false);
+    presetSpill = jlimit (-1, maxSpillSeconds, xml.getIntAttribute ("spillSeconds", -1));
 
     // metronome: this preset's own settings, or back to the global ones (older presets also stored a "bpm", which is
     // ignored now: the tempo is global)
@@ -2116,6 +2119,12 @@ void ChainEngine::beginLoad()
 
     const bool wasBuilding = loadingPreset && ! outgoing.empty();   // a gapless change that had not finished
     promoting.clear();
+
+    // the preset that is playing now decides how long its own tails ring out; the new one starts on the app setting
+    // until loadFromXml reads its own
+    if (! wasBuilding)
+        outgoingSpill = presetSpill;
+    presetSpill = -1;
 
     if (gapless && ! wasBuilding && ! blocks.empty())
     {
@@ -2833,8 +2842,10 @@ void ChainEngine::promote (int id)
 void ChainEngine::startCrossfade()
 {
     const auto oldSide = (size_t) outSide;
-    const bool spill = spillover && ! outgoing.empty();
+    // the outgoing preset's own tail setting wins over the app's: 0 cuts its tails, n lets them ring for at most n s
+    const bool spill = spillover && ! outgoing.empty() && outgoingSpill != 0;
     spilling = spill;
+    spillMaxTicks = outgoingSpill > 0 ? outgoingSpill * 10 : maxSpillSeconds * 10;
 
     for (int p = 0; p < numPaths; ++p)
     {
@@ -2883,7 +2894,7 @@ void ChainEngine::watchSpillover (int gen, int ticks, int quietTicks)
                 peak = jmax (peak, self->fades[oldSide][(size_t) p]->takePeak (c));
 
         const int quiet = peak < 0.0005f ? quietTicks + 1 : 0;
-        if (quiet < 4 && ticks < 100)
+        if (quiet < 4 && ticks < self->spillMaxTicks)
         {
             self->watchSpillover (gen, ticks + 1, quiet);
             return;

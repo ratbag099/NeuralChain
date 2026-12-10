@@ -698,6 +698,15 @@ AudioPanel::AudioPanel (AudioDeviceManager& dm, ChainEngine& e)
                            AppSettings::get().setValue ("spareInstances", roundToInt (v));
                        },
                        [] (double v) { const int n = roundToInt (v); return n == 0 ? String ("none") : String (n) + " kept loaded"; });
+    // saved in the preset: how long its delay / reverb tails ring on after changing to the next preset
+    tailsKnob = knob ("This preset's tails", -1.0, (double) ChainEngine::maxSpillSeconds, -1.0,
+                      [this] { return (double) engine.getPresetSpillSeconds(); },
+                      [this] (double v) { if (roundToInt (v) != engine.getPresetSpillSeconds()) engine.setPresetSpillSeconds (roundToInt (v)); },
+                      [] (double v)
+                      {
+                          const int s = roundToInt (v);
+                          return s < 0 ? String ("app setting") : (s == 0 ? String ("cut") : "up to " + String (s) + " s");
+                      });
 
     for (auto* b : { &shareButton, &gaplessButton, &spillButton, &arrangeButton })
     {
@@ -737,8 +746,9 @@ AudioPanel::AudioPanel (AudioDeviceManager& dm, ChainEngine& e)
 
 void AudioPanel::timerCallback()
 {
-    for (auto* k : { inGain.get(), path2Gain.get(), refPitch.get(), pan1.get(), pan2.get(), sparesKnob.get() })
+    for (auto* k : { inGain.get(), path2Gain.get(), refPitch.get(), pan1.get(), pan2.get(), sparesKnob.get(), tailsKnob.get() })
         k->refresh();
+    tailsKnob->setEnabled (engine.isGapless() && engine.isSpillover());
 }
 
 void AudioPanel::resized()
@@ -770,6 +780,8 @@ void AudioPanel::resized()
     arrangeButton.setBounds (row.removeFromLeft (230));
     row.removeFromLeft (12);
     spillButton.setBounds (row.removeFromLeft (300));
+    r.removeFromTop (8);
+    tailsKnob->setBounds (r.removeFromTop (64).removeFromLeft (300).withX (spillButton.getX()));
 }
 
 void AudioPanel::paint (Graphics& g)

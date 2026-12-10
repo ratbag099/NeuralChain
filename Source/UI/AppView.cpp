@@ -913,7 +913,7 @@ namespace
     public:
         explicit CpuBox (ChainEngine& e) : engine (e)
         {
-            setSize (520, 150 + 34 * jmin (10, engine.getNumSlots()));
+            setSize (520, 184 + 34 * jmin (10, engine.getNumSlots()));
             startTimerHz (4);
         }
 
@@ -933,6 +933,22 @@ namespace
                     + (engine.getNumSpareInstances() > 0 ? "  (+" + String (engine.getNumSpareInstances()) + " spare, asleep)" : String()),
                   Theme::dim2, 16.0f, false);
             line ("Last preset load", engine.getLastLoadReport().isEmpty() ? String ("-") : engine.getLastLoadReport(), Theme::dim2, 16.0f, false);
+
+            // latency: what the player hears - interface in + out (buffers, converters) plus what the blocks add
+            auto* dev = engine.getAudioDevice();
+            const double sr = dev != nullptr ? jmax (1.0, dev->getCurrentSampleRate()) : 0.0;
+            const auto ms = [sr] (int samples) { return sr > 0.0 ? String (1000.0 * samples / sr, 1) + " ms" : String (samples) + " samples"; };
+            const int chain = engine.getTotalLatencySamples();
+            if (dev != nullptr)
+            {
+                const int io = dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples();
+                line ("Latency (round trip)", ms (io + chain) + "  (interface " + ms (io) + ", blocks " + ms (chain) + ")",
+                      chain > 0 ? Theme::text2 : Theme::dim2, 16.0f, false);
+            }
+            else
+            {
+                line ("Latency added by the blocks", ms (chain), Theme::dim2, 16.0f, false);
+            }
             r.removeFromTop (6.0f);
 
             int n = 0;
@@ -945,6 +961,8 @@ namespace
                     right = s->getHost() != nullptr ? "in " + s->getHost()->getSpec().title() + "'s instance" : String ("loading");
                 else if (s->isShared())
                     right << " (" << (int) s->getGuests().size() + 1 << " blocks)";
+                if (s->getLatencySamples() > 0)
+                    right << "  +" << ms (s->getLatencySamples());
                 line (s->getSpec().title() + "  " + s->getSpec().sourceName(), right,
                       s->isProcessing() || s->isGuest() ? Theme::text2 : Theme::faint, 16.0f, false);
             }
