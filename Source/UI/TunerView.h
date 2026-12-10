@@ -28,6 +28,12 @@ public:
 
 private:
     void timerCallback() override;
+
+    // drawn on a 1200 x 800 design surface, scaled uniformly and centred (like the stage view), so it sits in the
+    // middle of a wider or taller screen instead of at its left / top edge
+    static constexpr float designWidth = 1200.0f, designHeight = 800.0f;
+    AffineTransform designTransform() const;
+
     void setReference (float hz);
     void setStrings (int n);
     void showTuningMenu();

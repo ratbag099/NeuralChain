@@ -13,7 +13,7 @@ jobs:
   windows:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # ASIO (optional): set the repository variable ASIO_SDK_URL (Settings > Secrets and variables > Actions >
       # Variables) to the download link of Steinberg's ASIO SDK zip, e.g. https://www.steinberg.net/asiosdk
@@ -65,7 +65,7 @@ jobs:
   linux:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install JUCE's Linux dependencies
         run: |

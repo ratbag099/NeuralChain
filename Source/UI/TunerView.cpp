@@ -140,12 +140,25 @@ void TunerView::showTuningMenu()
                      });
 }
 
+AffineTransform TunerView::designTransform() const
+{
+    const float s = jmax (0.01f, jmin ((float) getWidth() / designWidth, (float) getHeight() / designHeight));
+    return AffineTransform::scale (s).translated (((float) getWidth() - designWidth * s) * 0.5f,
+                                                  ((float) getHeight() - designHeight * s) * 0.5f);
+}
+
 void TunerView::resized()
 {
+    // bounds in design coordinates; the transform puts them on the centred surface
     refDown.setBounds (838, 30, 44, 44);
     refUp.setBounds (1108, 30, 44, 44);
     tuningButton.setBounds (40, 698, 220, 56);
     stringCount.setBounds (964, 698, 196, 56);
+
+    const auto t = designTransform();
+    for (auto* c : { static_cast<Component*> (&refDown), static_cast<Component*> (&refUp),
+                     static_cast<Component*> (&tuningButton), static_cast<Component*> (&stringCount) })
+        c->setTransform (t);
 }
 
 void TunerView::visibilityChanged()
@@ -180,6 +193,7 @@ void TunerView::timerCallback()
 void TunerView::paint (Graphics& g)
 {
     g.fillAll (Theme::bg);
+    g.addTransform (designTransform());   // everything below is in design coordinates (1200 x 800)
 
     const bool valid = reading.valid;
     const float cents = valid ? jlimit (-50.0f, 50.0f, shownCents) : 0.0f;
