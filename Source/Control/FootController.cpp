@@ -127,7 +127,9 @@ void FootController::handleIncomingMidiMessage (MidiInput* source, const MidiMes
 
     {
         const ScopedLock sl (lock);
-        queue.push_back (m);
+        auto stamped = m;   // when it arrived: the looper times its loop from this, not from the message thread
+        stamped.setTimeStamp (Time::getMillisecondCounterHiRes());
+        queue.push_back (stamped);
         lastMessage = (source != nullptr ? source->getName() + ":  " : String()) + m.getDescription();
     }
     triggerAsyncUpdate();
@@ -186,7 +188,11 @@ void FootController::handleAsyncUpdate()
     }
 
     for (auto& m : pending)
+    {
+        eventMs = m.getTimeStamp();   // 0 for MIDI from the DAW
         handleMessage (m);
+        eventMs = 0.0;
+    }
 
     sendChangeMessage();   // MIDI monitor
 }
@@ -222,7 +228,11 @@ void FootController::handleMessage (const MidiMessage& m)
         if (config.ccs[(size_t) sw] == cc)
         {
             if (config.toggleSwitches)
+            {
+                tapMs = eventMs;
                 tap (sw);
+                tapMs = 0.0;
+            }
             else if (value >= 64)
                 switchDown (sw, false);
             else
@@ -370,6 +380,16 @@ void FootController::switchDown (int sw, bool fromScreen)
     h.holdFired = false;
     h.fromScreen = fromScreen;
     h.since = Time::getMillisecondCounter();
+    h.downMs = eventMs > 0.0 ? eventMs : Time::getMillisecondCounterHiRes();
+
+    // nothing to hold for: it fires on press, not on release (a looper switch is in time with your foot)
+    if (! hasHoldAction (sw, fromScreen))
+    {
+        h.holdFired = true;   // the release does nothing
+        tapMs = h.downMs;
+        tap (sw);
+        tapMs = 0.0;
+    }
 }
 
 void FootController::switchUp (int sw, bool)
@@ -382,7 +402,22 @@ void FootController::switchUp (int sw, bool)
     h.down = false;
 
     if (wasDown && ! h.holdFired)
+    {
+        tapMs = h.downMs;   // the looper goes back to when the switch went down
         tap (sw);
+        tapMs = 0.0;
+    }
+}
+
+bool FootController::hasHoldAction (int sw, bool fromScreen) const
+{
+    // the same rules as holdAction, in the same order
+    if (isTunerOpen && isTunerOpen())                    return true;
+    if (sw == 4 || sw == 5)                              return true;
+    if (mode == Mode::looper && (sw == 1 || sw == 2))    return true;
+    if (sw == 3 && ! fromScreen && onToggleMetronome)    return true;
+    if (fromScreen && onSwitchMenu)                      return true;
+    return false;
 }
 
 void FootController::timerCallback()
@@ -493,8 +528,8 @@ void FootController::tap (int sw)
             auto& looper = Looper::get();
             switch (sw)
             {
-                case 0:  looper.pressMain(); break;
-                case 1:  looper.pressStop(); break;
+                case 0:  looper.pressMain (tapMs); break;
+                case 1:  looper.pressStop (tapMs); break;
                 case 2:  if (looper.canUndo()) looper.undo(); else if (looper.canRedo()) looper.redo(); break;
                 case 3:  if (onSaveLoop) onSaveLoop(); break;
                 case 4:  if (onToggleRecording) onToggleRecording(); break;

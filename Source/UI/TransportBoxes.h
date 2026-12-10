@@ -69,7 +69,9 @@ private:
 
     BarButton lockButton { "LOCK TO TEMPO", true }, syncButton { "SYNC TO CLICK", true };
     SegmentedControl maxLength { { "90 S", "3 MIN", "5 MIN" } };   // longest loop (memory: see Looper)
-    Rectangle<int> maxLabel;
+    SegmentedControl joinLength { { "4 MS", "10 MS", "25 MS", "50 MS" } };          // loop join crossfade
+    SegmentedControl endTrim { { "-40", "-20", "-10", "0", "+10", "+20" } };     // end trim, ms (free loops)
+    Rectangle<int> maxLabel, joinLabel, trimLabel;
     OwnedArray<BarButton> library;   // the latest saved loops: tap to load
     BarButton mainButton { "REC" }, stopButton { "STOP" }, undoButton { "UNDO" }, redoButton { "REDO" }, clearButton { "CLEAR" };
     LevelBar level;

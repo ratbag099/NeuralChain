@@ -124,6 +124,10 @@ private:
     void handleMessage (const MidiMessage&);
     void tap (int sw);
     bool holdAction (int sw, bool fromScreen);
+    /** Whether holdAction would do something (same rules, no action). A switch without one fires on press. */
+    bool hasHoldAction (int sw, bool fromScreen) const;
+    double eventMs = 0.0;      // when the MIDI message being handled arrived (0 = not from MIDI input)
+    double tapMs = 0.0;        // when the switch of the tap being handled went down (looper timing)
     void loadConfig();
     bool learnSwitch (int cc, int value);
     void checkOneBasedController (int cc, int value);
@@ -141,7 +145,7 @@ private:
     bool ccsFromSettings = false;   // the user (or a learn) set the switch CCs - never shifted automatically
     int oneBasedProbe = 0;          // 1: CC 6 went to 127 (a switch press?), waiting for its 0
 
-    struct Held { bool down = false; bool holdFired = false; bool fromScreen = false; uint32 since = 0; };
+    struct Held { bool down = false; bool holdFired = false; bool fromScreen = false; uint32 since = 0; double downMs = 0.0; };
     std::array<Held, numSwitches> held;
 
     CriticalSection lock;

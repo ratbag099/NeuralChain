@@ -14,7 +14,7 @@ void Looper::setLockedToTempo (bool on)
     lockToTempo = on;   // saved by the UI (message thread)
 }
 
-void Looper::pressMain()
+void Looper::pressMain (double atMs)
 {
     // sync to click with the click off: REC starts it, and the loop starts after one bar of count-in
     if (syncToClick.load() && getState() == State::empty && waiting.load() == 0 && ! Metronome::get().isRunning())
@@ -22,7 +22,7 @@ void Looper::pressMain()
         countInRequested = true;
         Metronome::get().setRunning (true);
     }
-    post (cmdMain);
+    post (cmdMain, atMs);
 }
 
 void Looper::arm (Arm what)
@@ -138,14 +138,20 @@ double Looper::getLengthSeconds() const noexcept      { return sr > 0.0 ? loopLe
 double Looper::getPositionSeconds() const noexcept    { return sr > 0.0 ? playPos.load() / sr : 0.0; }
 double Looper::getRecordedSeconds() const noexcept    { return sr > 0.0 ? recPos.load() / sr : 0.0; }
 
-void Looper::post (int command)
+void Looper::post (int command, double atMs)
 {
     const SpinLock::ScopedLockType sl (postLock);
     const auto scope = fifo.write (1);
     if (scope.blockSize1 > 0)
+    {
         commands[(size_t) scope.startIndex1] = command;
+        commandTimes[(size_t) scope.startIndex1] = atMs > 0.0 ? atMs : Time::getMillisecondCounterHiRes();
+    }
     else if (scope.blockSize2 > 0)
+    {
         commands[(size_t) scope.startIndex2] = command;
+        commandTimes[(size_t) scope.startIndex2] = atMs > 0.0 ? atMs : Time::getMillisecondCounterHiRes();
+    }
 }
 
 void Looper::resetLayers()
@@ -272,7 +278,30 @@ int Looper::lockedLength (int recorded) const
     return (int) std::round (whole * barSamples);
 }
 
-void Looper::closeLoop (int length)
+bool Looper::closeFree (int lateSamples)
+{
+    if (closeAt > 0)
+        return false;   // already recording on to a trimmed end
+
+    const int recorded = recPos.load();
+    const int trim = (int) std::round (endTrimMs.load() * 0.001 * sr);
+    int at = jmax (0, recorded - jmax (0, lateSamples)) + trim;
+
+    if (at > recorded)
+    {
+        if (at < capacity)
+        {
+            closeAt = at;   // record on a little; the audio loop closes it there
+            return false;
+        }
+        at = recorded;
+    }
+
+    closeLoop (at, recorded);
+    return true;
+}
+
+void Looper::closeLoop (int length, int recorded)
 {
     if (length < (int) (0.1 * sr))   // a stray double tap: nothing worth looping
     {
@@ -281,10 +310,26 @@ void Looper::closeLoop (int length)
     }
 
     loopLength = length;
-    playPos = 0;
+    // what was recorded past the end is already the start of the next pass: play on from there, in time
+    playPos = jlimit (0, length - 1, recorded - length);
     state = (int) State::playing;
-    blendLength = jmin ((int) (0.004 * sr), length / 4);   // 4 ms: the end of the loop flows into its start
-    blendRemaining = blendLength;
+
+    // the join: the end of the loop flows into its start. What was recorded past the end (a press that came late,
+    // a negative trim, a bar line just passed) is crossfaded in now; the rest blends with what is played live
+    // while the loop plays its first ms.
+    blendLength = jmin ((int) (joinMs.load() * 0.001 * sr), length / 4);
+    const int pre = jlimit (0, blendLength, recorded - length);
+    for (int c = 0; c < 2; ++c)
+    {
+        auto* d = base.getWritePointer (c);
+        for (int i = 0; i < pre; ++i)
+        {
+            const float g = (float) i / (float) blendLength;
+            d[i] = d[i] * g + d[length + i] * (1.0f - g);
+        }
+    }
+    blendFrom = pre;
+    blendRemaining = blendLength - pre;
     playGain = 1.0f;
     stopping = false;
     closeAt = -1;
@@ -382,7 +427,7 @@ void Looper::endOverdub()
     publishUndo();
 }
 
-void Looper::handle (int command)
+void Looper::handle (int command, int lateSamples)
 {
     const auto s = (State) state.load();
 
@@ -410,11 +455,11 @@ void Looper::handle (int command)
                     stopWhenClosed = false;   // PLAY after a pending STOP: play on at the bar line instead
                     closeAt = lockedLength (recPos.load());
                     if (closeAt <= recPos.load())
-                        closeLoop (closeAt);   // just past a bar line: close now (the extra ms are dropped)
+                        closeLoop (closeAt, recPos.load());   // just past a bar line: close now (the extra ms blend into the start)
                 }
                 else
                 {
-                    closeLoop (recPos.load());
+                    closeFree (lateSamples);   // where it was pressed, plus the end trim
                 }
             }
             else if (s == State::playing)        startOverdub();
@@ -434,11 +479,15 @@ void Looper::handle (int command)
                         stopWhenClosed = true;
                         break;
                     }
-                    closeLoop (closeAt);   // just past a bar line: close now (the extra ms are dropped)
+                    closeLoop (closeAt, recPos.load());   // just past a bar line: close now (the extra ms blend into the start)
                 }
                 else
                 {
-                    closeLoop (recPos.load());
+                    if (! closeFree (lateSamples))
+                    {
+                        stopWhenClosed = true;   // trimmed past now: stop once it closes
+                        break;
+                    }
                 }
 
                 if ((State) state.load() == State::playing) { state = (int) State::stopped; stopping = true; }
@@ -504,17 +553,44 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible, double ppqStart)
         return;
 
     blockPpq = ppqStart;
+    const int n = buffer.getNumSamples();
+    const int numCh = buffer.getNumChannels();
 
+    // Command timing: a command pressed during the previous block happens at the same point of this one (one block
+    // later, but sample-exact - the start and end of a loop are no longer rounded to a block each). One pressed
+    // before that (a switch that fires on release, a busy message thread) is late: closing the first recording
+    // then goes back to where it was pressed. Synced to the click, the bar line does the timing.
+    const double nowMs = Time::getMillisecondCounterHiRes();
+    const double sinceMs = nowMs - lastBlockMs;
+    const bool timed = lastBlockMs > 0.0 && n > 0 && sr > 0.0 && sinceMs > 0.0 && sinceMs < 3000.0 * n / sr
+                       && ! syncToClick.load();
+    const double prevMs = lastBlockMs;
+    lastBlockMs = nowMs;
+
+    struct Timed { int command = 0, offset = 0; };
+    std::array<Timed, 64> due;
+    int numDue = 0;
     {
         const auto scope = fifo.read (fifo.getNumReady());
-        for (int i = 0; i < scope.blockSize1; ++i) handle (commands[(size_t) (scope.startIndex1 + i)]);
-        for (int i = 0; i < scope.blockSize2; ++i) handle (commands[(size_t) (scope.startIndex2 + i)]);
+        auto take = [&] (int start, int count)
+        {
+            for (int k = 0; k < count; ++k)
+            {
+                const int command = commands[(size_t) (start + k)];
+                const double at = timed ? (commandTimes[(size_t) (start + k)] - prevMs) / sinceMs * n : 0.0;
+                const int offset = (int) std::floor (at);
+                if (offset <= 0 || n <= 0)
+                    handle (command, jlimit (0, (int) (2.0 * sr), -offset));   // now (late by -offset samples)
+                else
+                    due[(size_t) numDue++] = { command, jmin (offset, n - 1) };
+            }
+        };
+        take (scope.startIndex1, scope.blockSize1);
+        take (scope.startIndex2, scope.blockSize2);
     }
 
     doCleaning (16384);
 
-    const int n = buffer.getNumSamples();
-    const int numCh = buffer.getNumChannels();
     if (n <= 0 || numCh <= 0)
         return;
 
@@ -570,8 +646,21 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible, double ppqStart)
         }
     }
 
+    int nextDue = 0;
+
     for (int i = 0; i < n; ++i)
     {
+        // a command pressed at this point of the previous block
+        while (nextDue < numDue && due[(size_t) nextDue].offset <= i)
+        {
+            playPos = pos;
+            recPos = rp;
+            handle (due[(size_t) nextDue++].command);
+            pos = playPos.load();
+            rp = recPos.load();   // cleared when it was too short
+            rp = recPos.load();
+        }
+
         if (i == startAt)
         {
             // the bar line: the waited-for recording / playback starts on beat 1
@@ -611,8 +700,9 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible, double ppqStart)
             }
 
             recPos = rp;
-            closeLoop (rp);   // the bar ended (locked) or the buffer is full: the loop closes by itself
-            pos = 0;
+            closeLoop (rp, rp);   // the bar ended (locked), the trimmed end came or the buffer is full: it closes by itself
+            pos = playPos.load();
+            rp = recPos.load();   // cleared when it was too short
             if (stopWhenClosed && (State) state.load() == State::playing)
             {
                 state = (int) State::stopped;   // STOP was pressed before the bar line
@@ -644,7 +734,7 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible, double ppqStart)
             pos = 0;
 
         // the loop junction: the first few ms blend with what was played right after the loop end
-        if (blendRemaining > 0 && pos < blendLength)
+        if (blendRemaining > 0 && pos >= blendFrom && pos < blendLength)
         {
             const float g = (float) pos / (float) blendLength;
             bL[pos] = bL[pos] * g + inL * (1.0f - g);

@@ -82,6 +82,8 @@ MainComponent::MainComponent (bool isPlugin)
     Looper::get().setLockedToTempo ((bool) AppSettings::get().getValue ("loopLock", false));
     Looper::get().setSyncedToClick ((bool) AppSettings::get().getValue ("loopSync", false));
     Looper::get().setMaxSeconds ((double) AppSettings::get().getValue ("loopMaxSeconds", Looper::defaultMaxSeconds));
+    Looper::get().setJoinMs ((int) AppSettings::get().getValue ("loopJoinMs", 10));
+    Looper::get().setEndTrimMs ((int) AppSettings::get().getValue ("loopEndTrimMs", 0));
 
     // --- view
     view = std::make_unique<AppView> (engine, catalog, scanner, knownList, deviceManager, *foot, library);

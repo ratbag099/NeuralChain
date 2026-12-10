@@ -283,6 +283,40 @@ LooperBox::LooperBox()
     };
     addAndMakeVisible (maxLength);
 
+    // loop join: how long the end of the loop crossfades into its start
+    static constexpr int joinSteps[] { 4, 10, 25, 50 };
+    {
+        int sel = 0;
+        for (int i = 0; i < 4; ++i)
+            if (looper.getJoinMs() >= joinSteps[i])
+                sel = i;
+        joinLength.setSelected (sel);
+    }
+    joinLength.setFontSize (15.0f);
+    joinLength.onChange = [] (int i)
+    {
+        Looper::get().setJoinMs (joinSteps[jlimit (0, 3, i)]);
+        AppSettings::get().setValue ("loopJoinMs", joinSteps[jlimit (0, 3, i)]);
+    };
+    addAndMakeVisible (joinLength);
+
+    // end trim (free loops): moves where the loop ends - negative if you tend to hit the switch late
+    static constexpr int trimSteps[] { -40, -20, -10, 0, 10, 20 };
+    {
+        int sel = 3;
+        for (int i = 0; i < 6; ++i)
+            if (looper.getEndTrimMs() == trimSteps[i])
+                sel = i;
+        endTrim.setSelected (sel);
+    }
+    endTrim.setFontSize (15.0f);
+    endTrim.onChange = [] (int i)
+    {
+        Looper::get().setEndTrimMs (trimSteps[jlimit (0, 5, i)]);
+        AppSettings::get().setValue ("loopEndTrimMs", trimSteps[jlimit (0, 5, i)]);
+    };
+    addAndMakeVisible (endTrim);
+
     for (auto* b : { &saveButton, &loadButton, &loopFolderButton, &recordButton, &recFolderButton, &lockButton, &syncButton })
     {
         b->setFontSize (16.0f);
@@ -323,7 +357,7 @@ LooperBox::LooperBox()
         f.startAsProcess();
     };
 
-    setSize (640, 614);
+    setSize (640, 722);
     rebuildLibrary();
     refresh();
     startTimerHz (10);
@@ -355,6 +389,7 @@ void LooperBox::refresh()
 {
     const auto& looper = Looper::get();
     const auto s = looper.getState();
+    endTrim.setEnabled (! looper.isLockedToTempo() && ! looper.isSyncedToClick());   // whole bars need no trim
 
     static const char* mainText[] = { "REC", "PLAY", "OVERDUB", "PLAY", "PLAY" };
     mainButton.setButtonText (mainText[(int) s]);
@@ -439,6 +474,16 @@ void LooperBox::resized()
     auto maxRow = r.removeFromTop (44);
     maxLabel = maxRow.removeFromLeft (150);
     maxLength.setBounds (maxRow.removeFromLeft (300));
+    r.removeFromTop (10);
+
+    auto joinRow = r.removeFromTop (44);
+    joinLabel = joinRow.removeFromLeft (150);
+    joinLength.setBounds (joinRow.removeFromLeft (360));
+    r.removeFromTop (10);
+
+    auto trimRow = r.removeFromTop (44);
+    trimLabel = trimRow.removeFromLeft (150);
+    endTrim.setBounds (trimRow);
     r.removeFromTop (12);
 
     auto files = r.removeFromTop (52);
@@ -473,6 +518,8 @@ void LooperBox::paint (Graphics& g)
     drawFittedLine (g, statusText, statusArea.toFloat(), Justification::centredLeft, Theme::font (20.0f, true), Theme::text);
     label (g, "LOOP LEVEL", levelLabel);
     label (g, "LONGEST LOOP", maxLabel);
+    label (g, "LOOP JOIN", joinLabel);
+    label (g, Looper::get().isLockedToTempo() || Looper::get().isSyncedToClick() ? "END TRIM (OFF: BARS)" : "END TRIM (MS)", trimLabel);
     if (! library.isEmpty())
         label (g, "LATEST LOOPS - TAP TO JAM", libraryLabel);
     drawFittedLine (g, recordText, recordArea.toFloat(), Justification::centredLeft, Theme::font (14.0f, true), Theme::dim);

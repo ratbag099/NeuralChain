@@ -37,9 +37,11 @@ public:
     double getMaxSeconds() const noexcept    { return maxSecs.load(); }
     void setMaxSeconds (double seconds);
 
-    // Commands (message thread; they run at the start of the next audio block)
-    void pressMain();
-    void pressStop()                         { post (cmdStop); }
+    // Commands (message thread). They take effect at the sample where they were pressed, one audio block later
+    // (no jitter); atMs = when the switch went down (Time::getMillisecondCounterHiRes, 0 = now). Closing the first
+    // recording with a press that arrives late (a switch that fires on release) closes it where it was pressed.
+    void pressMain (double atMs = 0.0);
+    void pressStop (double atMs = 0.0)       { post (cmdStop, atMs); }
     void clear()                             { post (cmdClear); }
     void undo()                              { post (cmdUndo); }
     void redo()                              { post (cmdRedo); }
@@ -61,6 +63,14 @@ public:
     void setLockedToTempo (bool);
     /** Bars of the loop when locked (0 when free or empty). */
     int getBars() const noexcept             { return bars.load(); }
+
+    /** Loop join: how long the end of the loop crossfades into its start, 4 .. 50 ms (saved globally). */
+    int getJoinMs() const noexcept           { return joinMs.load(); }
+    void setJoinMs (int ms)                  { joinMs = jlimit (4, 50, ms); }
+    /** End trim: added to where a free (not tempo-locked) loop ends, -50 .. +50 ms - for a switch you tend to hit a
+        little late (negative) or early (positive). Saved globally. */
+    int getEndTrimMs() const noexcept        { return endTrimMs.load(); }
+    void setEndTrimMs (int ms)               { endTrimMs = jlimit (-50, 50, ms); }
 
     /** Sync to click (see above). Saved globally. Implies whole-bar loops. */
     bool isSyncedToClick() const noexcept    { return syncToClick.load(); }
@@ -119,11 +129,15 @@ private:
     static constexpr int numLayers = undoLevels + 1;
     enum class LayerUse { free, kept, cleaning };
 
-    void post (int);
-    void handle (int command);
+    void post (int, double atMs = 0.0);
+    void handle (int command, int lateSamples = 0);   // late: samples it should have happened before now
     void startOverdub();
     void endOverdub();
-    void closeLoop (int length);
+    /** Ends the first recording: the loop is length samples; recorded (>= length) were recorded - the overhang past
+        the end is crossfaded into the start at once. */
+    void closeLoop (int length, int recorded);
+    /** A free loop closes here: now (minus lateSamples) plus the end trim. False if it records on to closeAt. */
+    bool closeFree (int lateSamples);
     void resetLayers();
     void publishUndo();
     /** (Re)allocates the buffers for this rate and length (bufferLock held). The loop as you hear it is kept:
@@ -138,6 +152,7 @@ private:
 
     AbstractFifo fifo { 64 };
     std::array<int, 64> commands {};
+    std::array<double, 64> commandTimes {};   // ms, when pressed
     SpinLock postLock;
 
     SpinLock bufferLock;   // held by load / save on the message thread; the audio thread skips a block meanwhile
@@ -154,6 +169,7 @@ private:
     std::atomic<float> levelDb { 0.0f };
     std::atomic<bool> lockToTempo { false }, syncToClick { false }, countInRequested { false };
     std::atomic<int> waiting { 0 }, beatsToStart { 0 };
+    std::atomic<int> joinMs { 10 }, endTrimMs { 0 };
 
     // audio thread
     std::array<LayerUse, numLayers> use {};
@@ -165,7 +181,8 @@ private:
     std::vector<Job> jobs;       // cleaning queue (reserved, no allocation while playing)
     int closeAt = -1;            // locked loop: recording ends here
     bool stopWhenClosed = false; // locked loop: STOP was pressed while recording - stop once it closes at the bar
-    int blendRemaining = 0, blendLength = 0;
+    int blendRemaining = 0, blendLength = 0, blendFrom = 0;   // live blend of the join: pos blendFrom .. blendLength
+    double lastBlockMs = 0.0;    // when the previous block started (command timing)
     float playGain = 0.0f;
     bool stopping = false;
 
