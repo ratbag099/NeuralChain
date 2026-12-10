@@ -26,8 +26,8 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
 - **Looper.** LONGEST LOOP: 90 s, 3 min or 5 min (more memory). A sample-rate change no longer loses the loop: it is
   resampled and kept (stopped).
 - **Tighter loops.** The loop now starts and ends at the exact sample you pressed (it used to snap to the next audio
-  block, up to ~11 ms late at 512 samples). Footswitches with nothing to hold fire when pressed, not when released
-  - looper REC / PLAY / DUB, and scene / stomp / preset changes feel quicker too. STOP still waits for the release
+  block, up to ~11 ms late at 512 samples). Footswitches with nothing to hold fire when pressed, not when released:
+  looper REC / PLAY / DUB, and scene / stomp / preset changes feel quicker too. STOP still waits for the release
   (hold = CLEAR), but closing a first recording with it goes back to when the switch went down. LOOP JOIN: the end
   of the loop crossfades into its start over 4 / 10 (default) / 25 / 50 ms; END TRIM (-40 .. +20 ms) moves where a
   free loop ends, if you tend to hit the switch late or early (bar-locked loops need neither).
