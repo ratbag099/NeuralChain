@@ -1,5 +1,6 @@
 #include "Settings/AppSettings.h"
 #include "UI/Panels.h"
+#include "UI/ExpressionBox.h"
 #include "Plugins/WineBridge.h"
 
 DrawerFrame::DrawerFrame()
@@ -517,9 +518,13 @@ void MidiPanel::refreshMaps()
                 what << " " << ctl->label;
         }
 
-        auto* b = mapButtons.add (new BarButton ("CC " + String (maps[(size_t) i].cc) + "  >  " + what + "     (tap to remove)"));
+        auto* b = mapButtons.add (new BarButton ("CC " + String (maps[(size_t) i].cc) + "  >  " + what + "     (tap to set up)"));
         b->setFontSize (15.0f);
-        b->onClick = [this, i] { engine.removeExpressionMap (i); };
+        b->onClick = [this, i, b]
+        {
+            // the pedal setup: heel / toe, range, curve, live view - and REMOVE
+            CallOutBox::launchAsynchronously (std::make_unique<ExpressionBox> (engine, i), b->getScreenBounds(), nullptr);
+        };
         addAndMakeVisible (b);
     }
 

@@ -188,8 +188,22 @@ public:
     void setStomp (int sw, SlotProcessor*);
     int stompIndexOf (const SlotProcessor*) const;
 
-    struct ExprMap { int cc = -1; int blockId = -1; String key; float lo = 0.0f, hi = 1.0f; };
+    /** An expression pedal (CC) on a knob. heel / toe: the CC values the pedal really sends at its two ends (many
+        stop short of 0 / 127); lo / hi: the knob range it sweeps (hi < lo turns it around); curve: 0 linear,
+        1 slow start (more travel for the low end), 2 fast start. */
+    struct ExprMap
+    {
+        int cc = -1; int blockId = -1; String key; float lo = 0.0f, hi = 1.0f;
+        int heel = 0, toe = 127, curve = 0;
+    };
+    static constexpr int numExprCurves = 3;
     const std::vector<ExprMap>& getExpressionMaps() const        { return exprMaps; }
+    /** Changes the setup of mapping 'index' (heel, toe, range, curve - not its CC or knob). */
+    void setExpressionMap (int index, const ExprMap&);
+    /** Pedal position 0..1 for a raw CC value under that mapping's heel / toe and curve. */
+    static float expressionPosition (const ExprMap&, int value);
+    /** The last value each CC sent (-1 = none yet) - for the live view of the pedal setup. */
+    int getLastCCValue (int cc) const noexcept                   { return isPositiveAndBelow (cc, 128) ? lastCC[(size_t) cc] : -1; }
     void startMidiLearn (SlotProcessor*, const String& controlKey);
     bool isLearning() const noexcept                             { return learn.blockId >= 0; }
     void cancelMidiLearn()                                       { learn = {}; sendChangeMessage(); }
@@ -411,6 +425,8 @@ private:
     std::array<int, numStomps> stomps {};
     std::vector<ExprMap> exprMaps;
     ExprMap learn;
+    std::array<int, 128> lastCC = makeLastCC();
+    static std::array<int, 128> makeLastCC()                     { std::array<int, 128> a; a.fill (-1); return a; }
 
     SlotProcessor* lastAdded = nullptr;
     int transpose = 0;

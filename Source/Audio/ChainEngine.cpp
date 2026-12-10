@@ -1702,8 +1702,41 @@ void ChainEngine::removeExpressionMap (int index)
     }
 }
 
+void ChainEngine::setExpressionMap (int index, const ExprMap& m)
+{
+    if (! isPositiveAndBelow (index, (int) exprMaps.size()))
+        return;
+
+    auto& e = exprMaps[(size_t) index];
+    e.lo = jlimit (0.0f, 1.0f, m.lo);
+    e.hi = jlimit (0.0f, 1.0f, m.hi);
+    e.heel = jlimit (0, 127, m.heel);
+    e.toe = jlimit (0, 127, m.toe);
+    e.curve = jlimit (0, numExprCurves - 1, m.curve);
+    markDirty();
+    sendChangeMessage();
+}
+
+float ChainEngine::expressionPosition (const ExprMap& m, int value)
+{
+    // heel / toe may be either way round (a pedal wired backwards): position 0 is always at the heel
+    const float span = (float) (m.toe - m.heel);
+    float x = std::abs (span) < 1.0f ? (value >= m.toe ? 1.0f : 0.0f) : ((float) value - (float) m.heel) / span;
+    x = jlimit (0.0f, 1.0f, x);
+
+    switch (m.curve)
+    {
+        case 1:  return x * x;              // slow start
+        case 2:  return std::sqrt (x);      // fast start
+        default: return x;
+    }
+}
+
 bool ChainEngine::handleExpressionCC (int cc, int value)
 {
+    if (isPositiveAndBelow (cc, 128))
+        lastCC[(size_t) cc] = value;
+
     if (learn.blockId >= 0)
     {
         exprMaps.erase (std::remove_if (exprMaps.begin(), exprMaps.end(), [cc] (auto& m) { return m.cc == cc; }), exprMaps.end());
@@ -1735,9 +1768,10 @@ bool ChainEngine::handleExpressionCC (int cc, int value)
         if (! c)
             continue;
 
-        const float v = m.lo + (m.hi - m.lo) * (float) value / 127.0f;
+        const float pos = expressionPosition (m, value);
+        const float v = m.lo + (m.hi - m.lo) * pos;
         const auto now = Time::getMillisecondCounter();
-        const bool final = value == 0 || value == 127 || now - lastStateEdit[m.blockId] > 120;   // state edits are slow
+        const bool final = pos <= 0.0f || pos >= 1.0f || now - lastStateEdit[m.blockId] > 120;   // state edits are slow
         if (final)
             lastStateEdit[m.blockId] = now;
 
@@ -1883,6 +1917,9 @@ std::unique_ptr<XmlElement> ChainEngine::createXml() const
         e->setAttribute ("key", m.key);
         e->setAttribute ("lo", (double) m.lo);
         e->setAttribute ("hi", (double) m.hi);
+        if (m.heel != 0)    e->setAttribute ("heel", m.heel);
+        if (m.toe != 127)   e->setAttribute ("toe", m.toe);
+        if (m.curve != 0)   e->setAttribute ("curve", m.curve);
     }
 
     return xml;
@@ -1968,8 +2005,18 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
             stomps[(size_t) e->getIntAttribute ("switch")] = e->getIntAttribute ("block");
 
     for (auto* e : xml.getChildWithTagNameIterator ("Expression"))
-        exprMaps.push_back ({ e->getIntAttribute ("cc"), e->getIntAttribute ("block"), e->getStringAttribute ("key"),
-                              (float) e->getDoubleAttribute ("lo", 0.0), (float) e->getDoubleAttribute ("hi", 1.0) });
+    {
+        ExprMap m;
+        m.cc = e->getIntAttribute ("cc");
+        m.blockId = e->getIntAttribute ("block");
+        m.key = e->getStringAttribute ("key");
+        m.lo = (float) e->getDoubleAttribute ("lo", 0.0);
+        m.hi = (float) e->getDoubleAttribute ("hi", 1.0);
+        m.heel = jlimit (0, 127, e->getIntAttribute ("heel", 0));
+        m.toe = jlimit (0, 127, e->getIntAttribute ("toe", 127));
+        m.curve = jlimit (0, numExprCurves - 1, e->getIntAttribute ("curve", 0));
+        exprMaps.push_back (m);
+    }
 
     currentScene = jlimit (0, numScenes - 1, xml.getIntAttribute ("scene", 0));
 
