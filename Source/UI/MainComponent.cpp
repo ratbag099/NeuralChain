@@ -64,6 +64,7 @@ MainComponent::MainComponent (bool isPlugin)
     OutputEq::get().setSettings (OutputEq::fromText (AppSettings::get().getValue ("outputEq", "").toString()));
     Looper::get().setLockedToTempo ((bool) AppSettings::get().getValue ("loopLock", false));
     Looper::get().setSyncedToClick ((bool) AppSettings::get().getValue ("loopSync", false));
+    Looper::get().setMaxSeconds ((double) AppSettings::get().getValue ("loopMaxSeconds", Looper::defaultMaxSeconds));
 
     // --- view
     view = std::make_unique<AppView> (engine, catalog, scanner, knownList, deviceManager, *foot, library);

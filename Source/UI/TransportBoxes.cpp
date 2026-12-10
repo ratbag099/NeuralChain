@@ -268,6 +268,21 @@ LooperBox::LooperBox()
         refresh();
     };
 
+    // longest loop: more memory for longer loops (reallocates at once; a loop that is there is kept)
+    {
+        const double secs = looper.getMaxSeconds();
+        maxLength.setSelected (secs >= 300.0 ? 2 : (secs >= 180.0 ? 1 : 0));
+    }
+    maxLength.setFontSize (15.0f);
+    maxLength.onChange = [this] (int i)
+    {
+        const double secs = i == 2 ? 300.0 : (i == 1 ? 180.0 : 90.0);
+        Looper::get().setMaxSeconds (secs);
+        AppSettings::get().setValue ("loopMaxSeconds", secs);
+        refresh();
+    };
+    addAndMakeVisible (maxLength);
+
     for (auto* b : { &saveButton, &loadButton, &loopFolderButton, &recordButton, &recFolderButton, &lockButton, &syncButton })
     {
         b->setFontSize (16.0f);
@@ -308,7 +323,7 @@ LooperBox::LooperBox()
         f.startAsProcess();
     };
 
-    setSize (640, 560);
+    setSize (640, 614);
     rebuildLibrary();
     refresh();
     startTimerHz (10);
@@ -356,7 +371,7 @@ void LooperBox::refresh()
     {
         case Looper::State::empty:       statusText = looper.isSyncedToClick() ? "Empty - REC starts a loop on the next bar of the click"
                                                                                : "Empty - REC starts a loop, press again to close it"; break;
-        case Looper::State::recording:   statusText = "Recording  " + mmss (looper.getRecordedSeconds()) + "  (max " + mmss (Looper::maxSeconds) + ")"; break;
+        case Looper::State::recording:   statusText = "Recording  " + mmss (looper.getRecordedSeconds()) + "  (max " + mmss (looper.getMaxSeconds()) + ")"; break;
         case Looper::State::playing:     statusText = "Playing  " + mmss (looper.getPositionSeconds()) + " / " + mmss (looper.getLengthSeconds())
                                                       + (looper.getBars() > 0 ? "  (" + String (looper.getBars()) + (looper.getBars() == 1 ? " bar)" : " bars)") : String()); break;
         case Looper::State::overdubbing: statusText = "Overdubbing  " + mmss (looper.getPositionSeconds()) + " / " + mmss (looper.getLengthSeconds()); break;
@@ -419,6 +434,11 @@ void LooperBox::resized()
     lockButton.setBounds (lockRow.removeFromLeft (220));
     lockRow.removeFromLeft (10);
     syncButton.setBounds (lockRow.removeFromLeft (220));
+    r.removeFromTop (10);
+
+    auto maxRow = r.removeFromTop (44);
+    maxLabel = maxRow.removeFromLeft (150);
+    maxLength.setBounds (maxRow.removeFromLeft (300));
     r.removeFromTop (12);
 
     auto files = r.removeFromTop (52);
@@ -452,6 +472,7 @@ void LooperBox::paint (Graphics& g)
 {
     drawFittedLine (g, statusText, statusArea.toFloat(), Justification::centredLeft, Theme::font (20.0f, true), Theme::text);
     label (g, "LOOP LEVEL", levelLabel);
+    label (g, "LONGEST LOOP", maxLabel);
     if (! library.isEmpty())
         label (g, "LATEST LOOPS - TAP TO JAM", libraryLabel);
     drawFittedLine (g, recordText, recordArea.toFloat(), Justification::centredLeft, Theme::font (14.0f, true), Theme::dim);

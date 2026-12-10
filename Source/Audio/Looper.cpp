@@ -171,15 +171,78 @@ void Looper::prepare (double sampleRate, int)
     if (sampleRate <= 0.0 || (sampleRate == sr && capacity > 0))
         return;
 
-    sr = sampleRate;
-    capacity = (int) (maxSeconds * sr) + 1;
+    allocate (sampleRate, maxSecs.load());
+}
+
+void Looper::setMaxSeconds (double seconds)
+{
+    seconds = jlimit (30.0, 600.0, seconds);
+    if (seconds == maxSecs.load())
+        return;
+
+    maxSecs = seconds;
+    const SpinLock::ScopedLockType sl (bufferLock);
+    if (sr > 0.0)
+        allocate (sr, seconds);   // the audio thread skips blocks while this runs
+}
+
+void Looper::allocate (double newRate, double seconds)
+{
+    // the loop as you hear it (base + overdubs that are on), unless it is still being recorded (no loop yet)
+    AudioBuffer<float> kept;
+    const auto s = (State) state.load();
+    const int oldLen = loopLength.load();
+    if (oldLen > 0 && sr > 0.0 && s != State::recording && s != State::empty)
+    {
+        kept.setSize (2, oldLen);
+        for (int c = 0; c < 2; ++c)
+        {
+            kept.copyFrom (c, 0, base, c, 0, oldLen);
+            for (int k = 0; k < numLayers; ++k)
+                if (layerOn[(size_t) k])
+                    kept.addFrom (c, 0, layers[(size_t) k], c, 0, oldLen);
+        }
+
+        if (const double ratio = sr / newRate; std::abs (ratio - 1.0) > 1.0e-6)
+        {
+            AudioBuffer<float> resampled (2, jmax (1, (int) (oldLen / ratio)));
+            for (int c = 0; c < 2; ++c)
+            {
+                LagrangeInterpolator interp;
+                interp.process (ratio, kept.getReadPointer (c), resampled.getWritePointer (c),
+                                resampled.getNumSamples(), oldLen, 0);
+            }
+            kept = std::move (resampled);
+        }
+    }
+
+    sr = newRate;
+    capacity = (int) (seconds * sr) + 1;
     base.setSize (2, capacity, false, true, false);
     for (auto& l : layers)
         l.setSize (2, capacity, false, true, false);
+    base.clear();
+    for (auto& l : layers)
+        l.clear();
 
-    // a loop recorded at another rate is gone
-    state = (int) State::empty;
-    loopLength = playPos = recPos = bars = 0;
+    const int newLen = jmin (kept.getNumSamples(), capacity);
+    if (newLen >= (int) (0.1 * sr))
+    {
+        for (int c = 0; c < 2; ++c)
+            base.copyFrom (c, 0, kept, c, 0, newLen);
+        loopLength = newLen;
+        if (newLen < kept.getNumSamples())
+            bars = 0;   // cut: no longer whole bars
+        state = (int) State::stopped;
+    }
+    else
+    {
+        state = (int) State::empty;
+        loopLength = 0;
+        bars = 0;
+    }
+
+    playPos = recPos = 0;
     armed = Arm::none;
     waiting = beatsToStart = 0;
     resetLayers();
@@ -683,7 +746,7 @@ String Looper::load (const File& file)
         return "Could not read " + file.getFileName();
 
     const int fileBars = barsFromMetadata (reader->metadataValues).first;
-    const auto fileLen = (int) jmin<int64> (reader->lengthInSamples, (int64) (maxSeconds * reader->sampleRate));
+    const auto fileLen = (int) jmin<int64> (reader->lengthInSamples, (int64) (maxSecs.load() * reader->sampleRate));
     AudioBuffer<float> raw (2, jmax (1, fileLen));
     raw.clear();
     reader->read (&raw, 0, fileLen, 0, true, reader->numChannels > 1);

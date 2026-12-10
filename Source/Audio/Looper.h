@@ -15,7 +15,7 @@
     bar line (like lock to tempo), so it stays in time with the click and with tempo-synced delays. Pressing again
     while it waits cancels.
 
-    Memory: the loop and four overdub layers of maxSeconds each, allocated when the audio starts, so undo never has to
+    Memory: the loop and four overdub layers of getMaxSeconds() each, allocated when the audio starts, so undo never has to
     copy and nothing is allocated while playing. Folding an old overdub into the loop (or clearing an undone one)
     happens a little per audio block. */
 class Looper
@@ -28,8 +28,14 @@ public:
     }
 
     enum class State { empty = 0, recording, playing, overdubbing, stopped };
-    static constexpr double maxSeconds = 90.0;
     static constexpr int undoLevels = 3;
+
+    /** Longest loop in seconds: 90, 180 or 300 (saved globally by the UI). Memory grows with it - the loop and its
+        four layers take about 40 bytes per sample (5 x stereo float): 90 s at 48 kHz is ~170 MB, 300 s ~575 MB.
+        Changing it reallocates at once (message thread); a loop that is there is kept (cut if it is now too long). */
+    static constexpr double defaultMaxSeconds = 90.0;
+    double getMaxSeconds() const noexcept    { return maxSecs.load(); }
+    void setMaxSeconds (double seconds);
 
     // Commands (message thread; they run at the start of the next audio block)
     void pressMain();
@@ -120,6 +126,9 @@ private:
     void closeLoop (int length);
     void resetLayers();
     void publishUndo();
+    /** (Re)allocates the buffers for this rate and length (bufferLock held). The loop as you hear it is kept:
+        flattened into the base, resampled to the new rate and cut to the new length; the undo history is lost. */
+    void allocate (double newRate, double seconds);
     /** Background work: fold the oldest overdub into the loop / clear an undone one, a little per block. */
     void doCleaning (int maxSamples);
     int lockedLength (int recorded) const;
@@ -137,6 +146,7 @@ private:
     std::array<AudioBuffer<float>, numLayers> layers;
     int capacity = 0;
     double sr = 0.0;
+    std::atomic<double> maxSecs { defaultMaxSeconds };
 
     std::atomic<int> state { (int) State::empty };
     std::atomic<int> loopLength { 0 }, playPos { 0 }, recPos { 0 }, bars { 0 };
