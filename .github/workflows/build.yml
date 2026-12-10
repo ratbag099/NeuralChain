@@ -27,13 +27,19 @@ jobs:
           $header = Get-ChildItem asiosdk -Recurse -Filter asio.h | Where-Object { $_.Directory.Name -eq 'common' } | Select-Object -First 1
           if ($null -eq $header) { Write-Error "asio.h not found in the downloaded zip"; exit 1 }
           $root = $header.Directory.Parent.FullName
-          # Newer SDKs declare the IASIO driver methods with ASIOInt32 where JUCE 8.0.4 passes long.
-          # Both are 32-bit on Windows (same binary interface), so the driver header is put back to long for JUCE.
-          $drv = Join-Path $header.Directory.FullName 'iasiodrv.h'
-          if ((Test-Path $drv) -and (Select-String -Path $drv -Pattern 'ASIOInt32' -Quiet)) {
-            (Get-Content $drv -Raw) -replace '\bASIOInt32\b', 'long' | Set-Content $drv -NoNewline
-            Write-Host "iasiodrv.h: ASIOInt32 -> long (for JUCE 8.0.4)"
+          # Newer SDKs define ASIOInt32 / ASIOBool as a 32-bit int type where JUCE 8.0.4 uses long (driver methods,
+          # callbacks). Both are 32-bit on Windows (same binary interface), so the two types are defined as long again.
+          foreach ($h in Get-ChildItem $header.Directory.FullName -Filter *.h) {
+            $text = Get-Content $h.FullName -Raw
+            $fixed = $text -replace 'typedef\s+[\w\s]+?\s+(ASIOInt32|ASIOBool)\s*;', 'typedef long $1;' `
+                           -replace 'using\s+(ASIOInt32|ASIOBool)\s*=\s*[\w:\s]+;', 'typedef long $1;'
+            if ($fixed -ne $text) {
+              Set-Content $h.FullName $fixed -NoNewline
+              Write-Host "$($h.Name): ASIOInt32 / ASIOBool -> long (for JUCE 8.0.4)"
+            }
           }
+          Select-String -Path (Join-Path $header.Directory.FullName '*.h') -Pattern '(ASIOInt32|ASIOBool)\s*;|define\s+(ASIOInt32|ASIOBool)' |
+            ForEach-Object { Write-Host "  $($_.Filename):$($_.LineNumber): $($_.Line.Trim())" }
           "ASIO_SDK_DIR=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "ASIO SDK: $root"
 
