@@ -84,6 +84,7 @@ private:
     ModuleCatalog catalog;
     PresetLibrary library;
     Setlists setlists;
+    std::map<String, uint32> lastAutoRestart;   // plugin name -> when its crashed helper was last restarted (ms)
     void showSetlists();
     std::unique_ptr<FootController> foot;
     std::map<SlotProcessor*, std::unique_ptr<PluginWindow>> windows;

@@ -31,6 +31,8 @@ public:
     /** The plugin this block runs in: its own, or the host's for a guest. */
     AudioPluginInstance* getInner() const noexcept          { return guest ? (host != nullptr ? host->inner.get() : nullptr) : inner.get(); }
     bool hasOwnInstance() const noexcept                    { return inner != nullptr; }
+    /** Its plugin ran in a helper process that crashed: the instance is silent and must not be reused. */
+    bool isInstanceDead() const;
     const PluginDescription& getDescription() const noexcept { return spec.plugin; }
     bool isPlaceholder() const noexcept                     { return inner == nullptr && ! guest; }
     /** Built-in blocks (NAM capture, IR cab) can rename themselves after the file they play. */

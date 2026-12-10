@@ -277,11 +277,12 @@ void ChainEngine::setPath2Enabled (bool on)
 
 int ChainEngine::getTotalLatencySamples() const
 {
-    int total = 0;
+    // the graph delays the shorter branch of a split lane to match the longer one, so the longer branch counts
+    int rows[2] = { 0, 0 };
     for (auto& b : blocks)
-        if (b.pos.path == 0 && b.pos.row == 0)
-            total += b.proc->getLatencySamples();
-    return total;
+        if (b.pos.path == 0 && isPositiveAndBelow (b.pos.row, 2))
+            rows[b.pos.row] += b.proc->getLatencySamples();
+    return jmax (rows[0], rows[1]);
 }
 
 float ChainEngine::getTotalPluginCpu() const
@@ -676,7 +677,7 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
 
     // 2) a spare instance of the same plugin (kept from an earlier preset)
     for (auto it = spares.begin(); it != spares.end(); ++it)
-        if (it->proc->hasOwnInstance() && pluginKey (it->proc->getSpec()) == pluginKey (item.spec))
+        if (it->proc->hasOwnInstance() && ! it->proc->isInstanceDead() && pluginKey (it->proc->getSpec()) == pluginKey (item.spec))
         {
             Block b = *it;
             spares.erase (it);
@@ -2255,7 +2256,7 @@ void ChainEngine::assignReuse (std::vector<LoadItem>& items)
             continue;
 
         for (auto it = reusePool.begin(); it != reusePool.end(); ++it)
-            if (it->proc->hasOwnInstance() && reuseKey (it->proc->getSpec()) == reuseKey (item.spec))
+            if (it->proc->hasOwnInstance() && ! it->proc->isInstanceDead() && reuseKey (it->proc->getSpec()) == reuseKey (item.spec))
             {
                 item.reuse = *it;
                 reusePool.erase (it);
@@ -2271,7 +2272,7 @@ void ChainEngine::assignReuse (std::vector<LoadItem>& items)
                 continue;
 
             for (auto it = pool->begin(); it != pool->end(); ++it)
-                if (it->proc->hasOwnInstance() && pluginKey (it->proc->getSpec()) == pluginKey (item.spec))
+                if (it->proc->hasOwnInstance() && ! it->proc->isInstanceDead() && pluginKey (it->proc->getSpec()) == pluginKey (item.spec))
                 {
                     item.reuse = *it;
                     pool->erase (it);

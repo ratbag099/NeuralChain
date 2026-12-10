@@ -101,8 +101,31 @@ MainComponent::MainComponent (bool isPlugin)
     engine.onMessage = [this] (const String& m) { view->showMessage (m, 9000); };
     RemoteHost::onCrashed = [safe = SafePointer<MainComponent> (this)] (const String& name)
     {
-        if (safe != nullptr)
-            safe->view->showMessage (name + " crashed in its own process - NeuralChain kept running. Reload the preset to restart it.", 15000);
+        if (safe == nullptr)
+            return;
+
+        // restart it by itself: the chain is rebuilt from its current state (unsaved edits included) and the dead
+        // instance is not reused. Once per plugin in 30 s, so a plugin that crashes while loading cannot loop.
+        auto& last = safe->lastAutoRestart[name];
+        const auto now = Time::getMillisecondCounter();
+        if (last != 0 && now - last < 30000)
+        {
+            safe->view->showMessage (name + " crashed again in its own process - NeuralChain kept running. Reload the preset to try again.", 15000);
+            return;
+        }
+        last = now;
+
+        Logger::writeToLog (name + " crashed in its helper process - restarting the chain");
+        safe->view->showMessage (name + " crashed in its own process - restarting it ...", 8000);
+        const bool wasDirty = safe->engine.isDirty();
+        if (auto xml = safe->engine.createXml())
+        {
+            const auto error = safe->engine.loadFromXml (*xml);
+            if (wasDirty)
+                safe->engine.markDirtyAfterLoad();
+            if (error.isNotEmpty())
+                safe->view->showMessage (error, 9000);
+        }
     };
     engine.addChangeListener (this);
 
@@ -784,7 +807,7 @@ void MainComponent::showMenu()
     m.addItem (18, "Keep one of each plugin loaded (faster presets, more memory)", true,
                (bool) AppSettings::get().getValue ("keepOneOfEach", true));
     if (! pluginMode)
-        m.addItem (17, "Run plugins in separate processes (experimental, restart)", true,
+        m.addItem (17, "Run plugins in separate processes (crash-safe, restart)", true,
                    (bool) AppSettings::get().getValue ("outOfProcess", false));
     m.addSeparator();
     m.addItem (12, "Full screen  (F11)");

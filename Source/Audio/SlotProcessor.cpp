@@ -2,6 +2,7 @@
 #include "Modules/NdspModel.h"
 #include "UI/ParamText.h"
 #include "Audio/Tempo.h"
+#include "Plugins/RemoteHost.h"
 
 SlotProcessor::SlotProcessor (const ModuleSpec& s,
                               std::unique_ptr<AudioPluginInstance> pluginInstance,
@@ -919,4 +920,9 @@ std::unique_ptr<XmlElement> SlotProcessor::createXml() const
 
     xml->setAttribute ("state", getStateSnapshot().toBase64Encoding());
     return xml;
+}
+
+bool SlotProcessor::isInstanceDead() const
+{
+    return inner != nullptr && RemoteHost::isDeadInstance (inner.get());
 }

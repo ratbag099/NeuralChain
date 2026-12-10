@@ -1,11 +1,12 @@
 #pragma once
 #include "Common.h"
 
-/** Out-of-process plugin hosting (experimental, off by default; menu: "Run plugins in separate processes").
+/** Out-of-process plugin hosting (off by default; menu: "Run plugins in separate processes").
 
     Each hosted plugin runs in its own helper process (a second copy of NeuralChain started with --nc-remote-host).
     NeuralChain talks to it over a pipe: audio blocks, parameter changes, state, the editor window. If the plugin
-    crashes, only its helper dies: the block goes silent and NeuralChain keeps running.
+    crashes, only its helper dies: NeuralChain keeps running and rebuilds the chain with a new helper (see
+    MainComponent: once per plugin in 30 s). A dead instance is never reused (isDeadInstance).
 
     RemotePluginInstance is an AudioPluginInstance like any other, so the engine and the blocks do not change.
     RemoteFormat wraps the real format (VST3) and creates RemotePluginInstances instead of in-process instances.
@@ -22,6 +23,9 @@ namespace RemoteHost
     bool isWorkerCommandLine (const String& commandLine);
     void startWorker (const String& commandLine, std::function<void (AudioPluginFormatManager&)> formats);
     void stopWorker();
+
+    /** True if this instance runs in a helper process that has died (crashed): it must not be reused. */
+    bool isDeadInstance (const AudioPluginInstance*);
 }
 
 class RemoteFormat final : public AudioPluginFormat

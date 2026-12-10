@@ -125,6 +125,9 @@ class RemotePluginInstance final : public AudioPluginInstance,
                                    private InterprocessConnection
 {
 public:
+    /** The helper process died (crashed): this instance is silent for good. */
+    bool isDead() const noexcept                            { return dead.load(); }
+
     explicit RemotePluginInstance (const PluginDescription& d)
         : AudioPluginInstance (BusesProperties().withInput ("In", AudioChannelSet::stereo(), true)
                                                 .withOutput ("Out", AudioChannelSet::stereo(), true)),
@@ -778,4 +781,10 @@ void RemoteHost::startWorker (const String& commandLine, std::function<void (Aud
 void RemoteHost::stopWorker()
 {
     worker() = nullptr;
+}
+
+bool RemoteHost::isDeadInstance (const AudioPluginInstance* p)
+{
+    auto* r = dynamic_cast<const RemotePluginInstance*> (p);
+    return r != nullptr && r->isDead();
 }
