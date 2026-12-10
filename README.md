@@ -413,3 +413,21 @@ powershell -ExecutionPolicy Bypass -File tools\sync-build.ps1 -Zip "$HOME\Downlo
 
 1. Tune the parameter matching from the profiles
 2. Load plugins in parallel (separate-process mode)
+3. Footswitch holds: hold switch 5 = previous mode (next to switch 6 = next mode), and move the other holds down
+   one switch:
+   - every mode except the looper: hold switch 3 = click, hold switch 4 = tuner
+   - looper mode: hold switch 1 = clear, hold switch 2 = click, hold switch 3 = redo (unchanged),
+     hold switch 4 = tuner
+   - every mode: hold switch 5 = previous mode, hold switch 6 = next mode
+4. Tuner: show it centred in the middle of the screen, like the stage view
+5. Setlists: a new footswitch mode, similar to the presets mode - an ordered list of presets for a gig, stepped
+   through song by song instead of in banks
+6. Tempo per preset: save a tempo with each preset, so delays and the click come up at the song's tempo on load
+7. Looper: keep the loop when the sample rate changes, a longer maximum than 90 s, and save / load loops
+8. Latency compensation between the two branches of a split lane (the SlotProcessor latency tracking from 0.11.1
+   makes this easier)
+9. Expression pedal setup screen: pick the CC, set heel / toe positions and the curve, and see the pedal move live
+10. Spillover per preset: choose how long delay and reverb tails carry into the next preset
+11. On-screen CPU and latency readout: total latency and CPU per block
+12. Separate-process hosting out of experimental, so a plugin crash during a show does not take the app down
+13. CI: update actions/checkout to v5 (clears the Node.js 20 deprecation warning)
