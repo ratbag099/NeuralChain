@@ -9,10 +9,15 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
 
 ## New in 0.12
 
-- **Setlists.** A new footswitch mode, SETLIST (after LOOPER): switches 1-4 are the songs of the current page of
-  the active setlist, 5 / 6 = previous / next song, hold 6 = mode. The page follows the song that is playing. Make
-  and edit setlists in SETLISTS (menu: Setlists, or long-press a switch in SETLIST mode): new / rename / delete,
-  ADD CURRENT PRESET, remove, move up / down, PLAY. Saved in `setlists.xml` next to the presets folder.
+- **Setlists.** A setlist is a list of songs; a song has a name and up to four presets underneath (the parts that
+  need a different rig - parts that only change pedals are better as scenes of one preset). New footswitch mode
+  SETLIST (after LOOPER): switches 1-4 = the presets of the current song, 5 / 6 = previous / next song (its first
+  preset), hold 6 = mode. All presets of the current song are kept loaded in the background, plus the first preset
+  of the next and previous song, so changing inside a song never waits for a plugin - with gapless preset changes
+  on (AUDIO), the change has no drop-out. The stage view shows "Song 3 of 12 - name". Edit in SETLISTS (menu:
+  Setlists, or long-press a switch in SETLIST mode): setlists (new / rename / delete), songs (NEW SONG starts with
+  the loaded preset, rename, remove, up / down) and each song's presets (ADD CURRENT PRESET, remove, up / down,
+  PLAY). Saved in `setlists.xml` next to the presets folder.
 - **Expression pedal setup.** MIDI: tap a "CC > knob" line. Live view of the pedal (the CC it sends and where that
   puts the knob), SET HEEL / SET TOE from where the pedal really stops, the curve (linear, slow start, fast start)
   and the knob range at heel and toe (toe below heel turns it around). REMOVE MAPPING is in there now.

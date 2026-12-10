@@ -504,34 +504,48 @@ void FootController::tap (int sw)
         }
 
         case Mode::setlist:
-            if (setlists == nullptr || setlists->getNumSongs() == 0)
+        {
+            const int song = getShownSong();
+            if (song < 0)
                 break;
-            if (sw < PresetLibrary::perBank)
+            if (sw < Setlists::maxPresetsPerSong)
             {
-                loadSong (setlistPage + sw);
+                loadSongPreset (song, sw);
             }
             else
             {
-                // PREV / NEXT SONG: from the song playing (or from the page when none is)
-                const int pos = setlists->getPosition();
-                const int from = pos >= 0 ? pos : (sw == 4 ? setlistPage + 1 : setlistPage - 1);
-                loadSong (jlimit (0, setlists->getNumSongs() - 1, from + (sw == 4 ? -1 : 1)));
+                // PREV / NEXT SONG: its first preset (when no song was played yet, NEXT starts the first song)
+                const bool started = setlists->getPosition() >= 0;
+                const int target = started ? song + (sw == 4 ? -1 : 1) : 0;
+                if (isPositiveAndBelow (target, setlists->getNumSongs()))
+                    loadSongPreset (target, 0);
             }
             break;
+        }
     }
 
     sendChangeMessage();
 }
 
-void FootController::loadSong (int pos)
+int FootController::getShownSong() const
 {
-    if (setlists == nullptr || ! isPositiveAndBelow (pos, setlists->getNumSongs()))
+    if (setlists == nullptr || setlists->getNumSongs() == 0)
+        return -1;
+    return jmax (0, setlists->getPosition());
+}
+
+void FootController::loadSongPreset (int song, int index)
+{
+    if (setlists == nullptr)
         return;
 
-    setlists->setPosition (pos);
-    setlistPage = pos - pos % PresetLibrary::perBank;
+    const int slot = setlists->getPreset (song, index);
+    if (slot < 0)
+        return;
+
+    setlists->setPosition (song);   // before the load: the app preloads this song's other presets afterwards
     if (onLoadPreset)
-        onLoadPreset (setlists->getSong (pos));
+        onLoadPreset (slot);
 }
 
 void FootController::setBrowseBank (int bank)
@@ -545,14 +559,11 @@ void FootController::setMode (Mode m)
     mode = m;
     if (mode == Mode::presets && getCurrentPreset)
         browseBank = PresetLibrary::bankOf (getCurrentPreset());
-    if (mode == Mode::setlist && setlists != nullptr)
-    {
-        const int pos = jmax (0, setlists->getPosition());
-        setlistPage = pos - pos % PresetLibrary::perBank;
-    }
-
     AppSettings::get().setValue ("footMode", (int) mode);
     sendChangeMessage();
+
+    if (mode == Mode::setlist && onSetlistMode)
+        onSetlistMode();
 }
 
 void FootController::nextMode()
@@ -713,20 +724,31 @@ FootController::SwitchInfo FootController::describe (int sw) const
         {
             const Colour songColour (0xfff4a261);
             const int numSongs = setlists != nullptr ? setlists->getNumSongs() : 0;
-            const int pos = setlists != nullptr ? setlists->getPosition() : -1;
+            const int song = getShownSong();
+            const bool started = setlists != nullptr && setlists->getPosition() >= 0;
 
-            if (sw < PresetLibrary::perBank)
+            // a song without a name is called after its first preset
+            auto songTitle = [this] (int pos) -> String
             {
-                const int song = setlistPage + sw;
-                if (song < numSongs)
+                const auto* s = setlists != nullptr ? setlists->getSong (pos) : nullptr;
+                if (s == nullptr)
+                    return {};
+                if (s->name.isNotEmpty())
+                    return s->name;
+                return ! s->presets.empty() && getPresetName ? getPresetName (s->presets.front()) : String ("Song " + String (pos + 1));
+            };
+
+            if (sw < Setlists::maxPresetsPerSong)
+            {
+                const int slot = song >= 0 ? setlists->getPreset (song, sw) : -1;
+                if (slot >= 0)
                 {
-                    const int slot = setlists->getSong (song);
                     info.label = getPresetName ? getPresetName (slot) : String();
                     if (info.label.isEmpty())
                         info.label = "empty slot";
-                    info.sub = String (song + 1) + "  " + PresetLibrary::shortLocation (slot);
+                    info.sub = String (song + 1) + ". " + songTitle (song);
                     info.colour = songColour;
-                    info.lit = pos == song;
+                    info.lit = started && getCurrentPreset && getCurrentPreset() == slot;
                 }
                 else
                 {
@@ -740,12 +762,11 @@ FootController::SwitchInfo FootController::describe (int sw) const
             {
                 const bool prev = sw == 4;
                 info.label = prev ? "PREV SONG" : "NEXT SONG";
-                const int target = pos >= 0 ? pos + (prev ? -1 : 1) : setlistPage;
-                info.sub = isPositiveAndBelow (target, numSongs) && getPresetName
-                               ? getPresetName (setlists->getSong (target))
-                               : (setlists != nullptr ? setlists->getActive().name : String());
+                const int target = started ? song + (prev ? -1 : 1) : 0;
+                info.sub = isPositiveAndBelow (target, numSongs) ? String (target + 1) + ". " + songTitle (target)
+                                                                 : (prev ? String ("first song") : String ("last song"));
                 info.colour = Colour (0xffe6e8ec);
-                info.enabled = numSongs > 0;
+                info.enabled = isPositiveAndBelow (target, numSongs);
             }
             break;
         }

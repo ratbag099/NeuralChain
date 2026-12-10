@@ -803,7 +803,8 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
 int ChainEngine::spareCap() const
 {
     // gapless changes build the next preset beside the playing one, so the playing preset's instances are kept too
-    return maxSpares + (gapless ? getNumInstances() : 0) + (int) warmPlugins.size();
+    // enough room for every preset being prepared (a setlist song keeps all of its presets ready)
+    return jmax (maxSpares, preparedNeed) + (gapless ? getNumInstances() : 0) + (int) warmPlugins.size();
 }
 
 bool ChainEngine::isLastWarmSpare (const Block& b) const
@@ -3040,6 +3041,21 @@ void ChainEngine::prepareInstancesFor (const std::vector<std::unique_ptr<XmlElem
             markGuests (items);
             toPrepare.push_back (std::move (items));
         }
+
+    // spares needed to have every one of these presets ready at the same time: per plugin, the most any of them uses
+    std::map<String, int> most;
+    for (auto& items : toPrepare)
+    {
+        std::map<String, int> need;
+        for (auto& item : items)
+            if (! item.guest)
+                ++need[pluginKey (item.spec)];
+        for (auto& [key, n] : need)
+            most[key] = jmax (most[key], n);
+    }
+    preparedNeed = 0;
+    for (auto& [key, n] : most)
+        preparedNeed += n;
 
     if (! preparing)
         prepareNext();

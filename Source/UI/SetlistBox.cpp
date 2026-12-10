@@ -8,33 +8,57 @@ SetlistBox::SetlistBox (Setlists& s) : setlists (s)
     setlistButton.onClick = [this] { showSetlistMenu(); };
     addAndMakeVisible (setlistButton);
 
-    songs.setModel (this);
-    songs.setRowHeight (48);
-    songs.setColour (ListBox::backgroundColourId, Theme::sunken);
-    songs.setColour (ListBox::outlineColourId, Theme::outline);
-    songs.setOutlineThickness (1);
-    addAndMakeVisible (songs);
+    songs.setModel (&songModel);
+    presets.setModel (&presetModel);
+    for (auto* l : { &songs, &presets })
+    {
+        l->setRowHeight (48);
+        l->setColour (ListBox::backgroundColourId, Theme::sunken);
+        l->setColour (ListBox::outlineColourId, Theme::outline);
+        l->setOutlineThickness (1);
+        addAndMakeVisible (*l);
+    }
 
-    for (auto* b : { &addButton, &removeButton, &upButton, &downButton, &playButton })
+    for (auto* b : { &newSongButton, &renameSongButton, &removeSongButton, &songUpButton, &songDownButton,
+                     &addPresetButton, &removePresetButton, &presetUpButton, &presetDownButton, &playButton })
     {
         b->setFontSize (16.0f);
         addAndMakeVisible (*b);
     }
     playButton.setFilled (true);
 
-    addButton.onClick = [this]
+    // --- songs
+    newSongButton.onClick = [this]
     {
-        if (! getCurrentPreset)
-            return;
-        // after the selected song, or at the end
-        const int sel = selectedSong();
-        const int at = sel >= 0 ? sel + 1 : -1;
-        setlists.addSong (getCurrentPreset(), at);
-        songs.updateContent();
-        songs.selectRow (at >= 0 ? at : setlists.getNumSongs() - 1);
-        refresh();
+        askName ("New song", "Song " + String (setlists.getNumSongs() + 1), [safe = SafePointer<SetlistBox> (this)] (const String& name)
+        {
+            if (safe == nullptr)
+                return;
+            // after the selected song (or at the end), starting with the preset that is loaded
+            const int sel = safe->selectedSong();
+            const int at = safe->setlists.addSong (name, sel >= 0 ? sel + 1 : -1);
+            if (safe->getCurrentPreset)
+                safe->setlists.addPreset (at, safe->getCurrentPreset());
+            safe->songs.updateContent();
+            safe->songs.selectRow (at);
+            safe->refresh();
+        });
     };
-    removeButton.onClick = [this]
+    renameSongButton.onClick = [this]
+    {
+        const int sel = selectedSong();
+        if (setlists.getSong (sel) == nullptr)
+            return;
+        askName ("Rename song", songTitle (sel), [safe = SafePointer<SetlistBox> (this), sel] (const String& name)
+        {
+            if (safe != nullptr)
+            {
+                safe->setlists.renameSong (sel, name);
+                safe->refresh();
+            }
+        });
+    };
+    removeSongButton.onClick = [this]
     {
         const int sel = selectedSong();
         setlists.removeSong (sel);
@@ -42,50 +66,108 @@ SetlistBox::SetlistBox (Setlists& s) : setlists (s)
         songs.selectRow (jmin (sel, setlists.getNumSongs() - 1));
         refresh();
     };
-    upButton.onClick = [this]
+    songUpButton.onClick = [this]
     {
         const int sel = selectedSong();
         setlists.moveSong (sel, -1);
-        songs.updateContent();
         songs.selectRow (jmax (0, sel - 1));
         refresh();
     };
-    downButton.onClick = [this]
+    songDownButton.onClick = [this]
     {
         const int sel = selectedSong();
         setlists.moveSong (sel, 1);
-        songs.updateContent();
         songs.selectRow (jmin (setlists.getNumSongs() - 1, sel + 1));
         refresh();
     };
-    playButton.onClick = [this]
-    {
-        if (onPlaySong && selectedSong() >= 0)
-            onPlaySong (selectedSong());
-        songs.repaint();
-    };
 
-    setSize (620, 600);
-    songs.selectRow (setlists.getPosition());
+    // --- presets of the selected song
+    addPresetButton.onClick = [this]
+    {
+        const int song = selectedSong();
+        if (getCurrentPreset && setlists.addPreset (song, getCurrentPreset()))
+            presets.selectRow (setlists.getSong (song) != nullptr ? (int) setlists.getSong (song)->presets.size() - 1 : -1);
+        refresh();
+    };
+    removePresetButton.onClick = [this]
+    {
+        const int sel = selectedPreset();
+        setlists.removePreset (selectedSong(), sel);
+        presets.updateContent();
+        presets.selectRow (jmax (0, sel - 1));
+        refresh();
+    };
+    presetUpButton.onClick = [this]
+    {
+        const int sel = selectedPreset();
+        setlists.movePreset (selectedSong(), sel, -1);
+        presets.selectRow (jmax (0, sel - 1));
+        refresh();
+    };
+    presetDownButton.onClick = [this]
+    {
+        const int sel = selectedPreset();
+        setlists.movePreset (selectedSong(), sel, 1);
+        presets.selectRow (jmin (Setlists::maxPresetsPerSong - 1, sel + 1));
+        refresh();
+    };
+    playButton.onClick = [this] { play (selectedSong(), jmax (0, selectedPreset())); };
+
+    setSize (900, 620);
+    songs.selectRow (jmax (0, setlists.getPosition()));
     refresh();
 }
 
 SetlistBox::~SetlistBox()
 {
     songs.setModel (nullptr);
+    presets.setModel (nullptr);
+}
+
+String SetlistBox::songTitle (int song) const
+{
+    const auto* s = setlists.getSong (song);
+    if (s == nullptr)
+        return {};
+    if (s->name.isNotEmpty())
+        return s->name;
+    const auto first = ! s->presets.empty() && getPresetName ? getPresetName (s->presets.front()) : String();
+    return first.isNotEmpty() ? first : "Song " + String (song + 1);
+}
+
+void SetlistBox::play (int song, int index)
+{
+    if (onPlay && setlists.getPreset (song, index) >= 0)
+        onPlay (song, index);
+    songs.repaint();
+    presets.repaint();
 }
 
 void SetlistBox::refresh()
 {
     setlistButton.setButtonText (setlists.getActive().name + String (CharPointer_UTF8 ("  \xe2\x96\xbe")));
-    const int sel = selectedSong();
-    const bool has = isPositiveAndBelow (sel, setlists.getNumSongs());
-    removeButton.setEnabled (has);
-    upButton.setEnabled (has && sel > 0);
-    downButton.setEnabled (has && sel < setlists.getNumSongs() - 1);
-    playButton.setEnabled (has);
+
+    const int song = selectedSong();
+    const auto* s = setlists.getSong (song);
+    const int numSongs = setlists.getNumSongs();
+    renameSongButton.setEnabled (s != nullptr);
+    removeSongButton.setEnabled (s != nullptr);
+    songUpButton.setEnabled (s != nullptr && song > 0);
+    songDownButton.setEnabled (s != nullptr && song < numSongs - 1);
+
+    const int numPresets = s != nullptr ? (int) s->presets.size() : 0;
+    const int p = selectedPreset();
+    const bool hasPreset = isPositiveAndBelow (p, numPresets);
+    addPresetButton.setEnabled (s != nullptr && numPresets < Setlists::maxPresetsPerSong);
+    removePresetButton.setEnabled (hasPreset);
+    presetUpButton.setEnabled (hasPreset && p > 0);
+    presetDownButton.setEnabled (hasPreset && p < numPresets - 1);
+    playButton.setEnabled (numPresets > 0);
+
     songs.updateContent();
+    presets.updateContent();
     songs.repaint();
+    presets.repaint();
     repaint();
 }
 
@@ -94,7 +176,7 @@ void SetlistBox::showSetlistMenu()
     PopupMenu m;
     m.addSectionHeader ("Setlists");
     for (int i = 0; i < setlists.getNumSetlists(); ++i)
-        m.addItem (100 + i, setlists.getSetlist (i).name + "  (" + String ((int) setlists.getSetlist (i).songs.size()) + ")",
+        m.addItem (100 + i, setlists.getSetlist (i).name + "  (" + String ((int) setlists.getSetlist (i).songs.size()) + " songs)",
                    true, i == setlists.getActiveIndex());
     m.addSeparator();
     m.addItem (1, "New setlist ...");
@@ -110,7 +192,7 @@ void SetlistBox::showSetlistMenu()
         if (r >= 100)
         {
             sl.setActive (r - 100);
-            safe->songs.selectRow (sl.getPosition());
+            safe->songs.selectRow (jmax (0, sl.getPosition()));
             safe->refresh();
         }
         else if (r == 1)
@@ -157,47 +239,91 @@ void SetlistBox::askName (const String& title, const String& initial, std::funct
     }), true);
 }
 
-int SetlistBox::getNumRows()
+//==============================================================================
+static void paintRowBackground (Graphics& g, Rectangle<float> r, bool selected, bool playing)
 {
-    return setlists.getNumSongs();
+    if (! selected && ! playing)
+        return;
+
+    g.setColour (selected ? Theme::accent.withAlpha (0.18f) : Theme::control);
+    g.fillRoundedRectangle (r, 9.0f);
+    if (playing)
+    {
+        g.setColour (Theme::accent);
+        g.drawRoundedRectangle (r.reduced (0.75f), 9.0f, 1.5f);
+    }
 }
 
-void SetlistBox::paintListBoxItem (int row, Graphics& g, int width, int height, bool selected)
+int SetlistBox::SongModel::getNumRows()
 {
-    const int slot = setlists.getSong (row);
+    return owner.setlists.getNumSongs();
+}
+
+void SetlistBox::SongModel::paintListBoxItem (int row, Graphics& g, int width, int height, bool selected)
+{
+    const auto* s = owner.setlists.getSong (row);
+    if (s == nullptr)
+        return;
+
+    auto r = Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (6.0f, 3.0f);
+    const bool playing = row == owner.setlists.getPosition();
+    paintRowBackground (g, r, selected, playing);
+
+    r.removeFromLeft (10.0f);
+    drawFittedLine (g, String (row + 1), r.removeFromLeft (36.0f), Justification::centredLeft, Theme::font (18.0f, true), Theme::dim);
+    const int n = (int) s->presets.size();
+    drawFittedLine (g, n == 0 ? String ("no presets") : String (n) + (n == 1 ? " preset" : " presets"), r.removeFromRight (82.0f),
+                    Justification::centredRight, Theme::font (14.0f), n == 0 ? Theme::accentInk : Theme::faint);
+    drawFittedLine (g, owner.songTitle (row), r, Justification::centredLeft, Theme::font (19.0f, true), Theme::text);
+}
+
+void SetlistBox::SongModel::selectedRowsChanged (int)
+{
+    owner.presets.deselectAllRows();
+    owner.presets.updateContent();
+    owner.presets.selectRow (0);
+    owner.refresh();
+}
+
+void SetlistBox::SongModel::listBoxItemDoubleClicked (int row, const MouseEvent&)
+{
+    owner.play (row, 0);
+}
+
+int SetlistBox::PresetModel::getNumRows()
+{
+    const auto* s = owner.setlists.getSong (owner.selectedSong());
+    return s != nullptr ? (int) s->presets.size() : 0;
+}
+
+void SetlistBox::PresetModel::paintListBoxItem (int row, Graphics& g, int width, int height, bool selected)
+{
+    const int song = owner.selectedSong();
+    const int slot = owner.setlists.getPreset (song, row);
     if (slot < 0)
         return;
 
     auto r = Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (6.0f, 3.0f);
-    const bool playing = row == setlists.getPosition();
-    if (selected || playing)
-    {
-        g.setColour (selected ? Theme::accent.withAlpha (0.18f) : Theme::control);
-        g.fillRoundedRectangle (r, 9.0f);
-        if (playing)
-        {
-            g.setColour (Theme::accent);
-            g.drawRoundedRectangle (r.reduced (0.75f), 9.0f, 1.5f);
-        }
-    }
+    const bool playing = song == owner.setlists.getPosition() && owner.getCurrentPreset && owner.getCurrentPreset() == slot;
+    paintRowBackground (g, r, selected, playing);
 
     r.removeFromLeft (10.0f);
-    drawFittedLine (g, String (row + 1), r.removeFromLeft (36.0f), Justification::centredLeft, Theme::font (18.0f, true), Theme::dim);
-    drawFittedLine (g, PresetLibrary::shortLocation (slot), r.removeFromLeft (54.0f), Justification::centredLeft, Theme::font (15.0f, true), Theme::faint);
-    const auto name = getPresetName ? getPresetName (slot) : String();
+    drawFittedLine (g, "SW " + String (row + 1), r.removeFromLeft (52.0f), Justification::centredLeft, Theme::font (15.0f, true), Theme::dim);
+    drawFittedLine (g, PresetLibrary::shortLocation (slot), r.removeFromLeft (50.0f), Justification::centredLeft, Theme::font (15.0f, true), Theme::faint);
     if (playing)
-        drawFittedLine (g, "PLAYING", r.removeFromRight (90.0f), Justification::centredRight, Theme::font (13.0f, true).withExtraKerningFactor (0.1f), Theme::accentInk);
+        drawFittedLine (g, "PLAYING", r.removeFromRight (80.0f), Justification::centredRight,
+                        Theme::font (13.0f, true).withExtraKerningFactor (0.1f), Theme::accentInk);
+    const auto name = owner.getPresetName ? owner.getPresetName (slot) : String();
     drawFittedLine (g, name.isNotEmpty() ? name : String ("empty slot"), r, Justification::centredLeft,
-                    Theme::font (19.0f, name.isNotEmpty()), name.isNotEmpty() ? Theme::text : Theme::faint);
+                    Theme::font (18.0f, name.isNotEmpty()), name.isNotEmpty() ? Theme::text : Theme::faint);
 }
 
-void SetlistBox::listBoxItemDoubleClicked (int row, const MouseEvent&)
+void SetlistBox::PresetModel::listBoxItemDoubleClicked (int row, const MouseEvent&)
 {
-    if (onPlaySong)
-        onPlaySong (row);
-    songs.repaint();
+    owner.play (owner.selectedSong(), row);
 }
 
+//==============================================================================
 void SetlistBox::resized()
 {
     auto r = getLocalBounds().reduced (20, 16);
@@ -208,36 +334,69 @@ void SetlistBox::resized()
 
     hintArea = r.removeFromBottom (22);
     r.removeFromBottom (8);
-    auto row2 = r.removeFromBottom (52);
-    r.removeFromBottom (10);
-    auto row1 = r.removeFromBottom (52);
-    r.removeFromBottom (12);
-    songs.setBounds (r);
 
-    addButton.setBounds (row1.removeFromLeft (row1.getWidth() * 2 / 3 - 5));
-    row1.removeFromLeft (10);
-    removeButton.setBounds (row1);
+    auto left = r.removeFromLeft (r.getWidth() / 2 - 10);
+    r.removeFromLeft (20);
+    auto right = r;
 
-    const int w = (row2.getWidth() - 20) / 3;
-    upButton.setBounds (row2.removeFromLeft (w));
-    row2.removeFromLeft (10);
-    downButton.setBounds (row2.removeFromLeft (w));
-    row2.removeFromLeft (10);
-    playButton.setBounds (row2);
+    // songs: list, then NEW SONG / RENAME / REMOVE and UP / DOWN
+    songsTitle = left.removeFromTop (22);
+    left.removeFromTop (6);
+    auto songRow2 = left.removeFromBottom (52);
+    left.removeFromBottom (10);
+    auto songRow1 = left.removeFromBottom (52);
+    left.removeFromBottom (12);
+    songs.setBounds (left);
+
+    const int w3 = (songRow1.getWidth() - 20) / 3;
+    newSongButton.setBounds (songRow1.removeFromLeft (w3));
+    songRow1.removeFromLeft (10);
+    renameSongButton.setBounds (songRow1.removeFromLeft (w3));
+    songRow1.removeFromLeft (10);
+    removeSongButton.setBounds (songRow1);
+    songUpButton.setBounds (songRow2.removeFromLeft (songRow2.getWidth() / 2 - 5));
+    songRow2.removeFromLeft (10);
+    songDownButton.setBounds (songRow2);
+
+    // presets of the song: list, then ADD CURRENT PRESET / REMOVE and UP / DOWN / PLAY
+    presetsTitle = right.removeFromTop (22);
+    right.removeFromTop (6);
+    auto presetRow2 = right.removeFromBottom (52);
+    right.removeFromBottom (10);
+    auto presetRow1 = right.removeFromBottom (52);
+    right.removeFromBottom (12);
+    presets.setBounds (right);
+
+    addPresetButton.setBounds (presetRow1.removeFromLeft (presetRow1.getWidth() * 2 / 3 - 5));
+    presetRow1.removeFromLeft (10);
+    removePresetButton.setBounds (presetRow1);
+    const int w = (presetRow2.getWidth() - 20) / 3;
+    presetUpButton.setBounds (presetRow2.removeFromLeft (w));
+    presetRow2.removeFromLeft (10);
+    presetDownButton.setBounds (presetRow2.removeFromLeft (w));
+    presetRow2.removeFromLeft (10);
+    playButton.setBounds (presetRow2);
 }
 
 void SetlistBox::paint (Graphics& g)
 {
-    drawFittedLine (g, "SETLISTS", titleArea.toFloat(), Justification::centredLeft,
-                    Theme::font (15.0f, true).withExtraKerningFactor (0.1f), Theme::dim);
-    drawFittedLine (g, "Footswitch mode SETLIST plays this list: 1-4 = songs, 5 / 6 = previous / next song",
+    const auto label = Theme::font (14.0f, true).withExtraKerningFactor (0.1f);
+    drawFittedLine (g, "SETLISTS", titleArea.toFloat(), Justification::centredLeft, Theme::font (15.0f, true).withExtraKerningFactor (0.1f), Theme::dim);
+    drawFittedLine (g, "SONGS", songsTitle.toFloat(), Justification::centredLeft, label, Theme::dim);
+    const auto song = songTitle (selectedSong());
+    drawFittedLine (g, song.isNotEmpty() ? "PRESETS OF " + song.toUpperCase() + "  (UP TO 4)" : String ("PRESETS"),
+                    presetsTitle.toFloat(), Justification::centredLeft, label, Theme::dim);
+    drawFittedLine (g, "Footswitch mode SETLIST: 1-4 = the song's presets (all kept loaded), 5 / 6 = previous / next song",
                     hintArea.toFloat(), Justification::centredLeft, Theme::font (14.0f), Theme::faint);
 }
 
 void SetlistBox::paintOverChildren (Graphics& g)
 {
-    // on top of the (empty) list
+    // on top of the (empty) lists
     if (setlists.getNumSongs() == 0)
-        drawFittedLine (g, "Empty - load a preset, then ADD CURRENT PRESET", songs.getBounds().toFloat().withHeight (60.0f).reduced (16.0f, 0.0f),
+        drawFittedLine (g, "No songs - NEW SONG adds one", songs.getBounds().toFloat().withHeight (60.0f).reduced (16.0f, 0.0f),
+                        Justification::centredLeft, Theme::font (17.0f), Theme::faint);
+    else if (presetModel.getNumRows() == 0 && setlists.getSong (selectedSong()) != nullptr)
+        drawFittedLine (g, "Load a preset, then ADD CURRENT PRESET", presets.getBounds().toFloat().withHeight (60.0f).reduced (16.0f, 0.0f),
                         Justification::centredLeft, Theme::font (17.0f), Theme::faint);
 }

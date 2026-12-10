@@ -149,7 +149,8 @@ public:
     /** Output channels the audio device has enabled. */
     int getNumOutputChannels() const;
     /** Loads instances in the background (as spares) for presets that may come next, so changing to them is
-        quick. 'chains' = saved presets (XML). Runs one instance at a time while nothing else loads. */
+        quick. 'chains' = saved presets (XML). Runs one instance at a time while nothing else loads. The spare pool
+        grows to hold all of them at once (per plugin, the most any of them uses). */
     void prepareInstancesFor (const std::vector<std::unique_ptr<XmlElement>>& chains);
     /** Keep one spare instance of each of these plugins loaded (loaded in the background, kept by the spare trimming),
         so a preset never waits for the first instance of a plugin. Empty = off. */
@@ -411,6 +412,7 @@ private:
     std::map<String, MemoryBlock> defaultStates;   // plugin id -> state of a fresh instance
     std::shared_ptr<std::vector<LoadItem>> pendingItems;
     int maxSpares = 3;
+    int preparedNeed = 0;                           // spares the prepared presets need together (see spareCap)
     bool rigLinked = true, rigGrouped = false, loadingPreset = false, dirtyAfterLoad = false;
     int loadDone = 0, loadTotal = 0, loadNew = 0, loadReused = 0, loadShared = 0;
     double loadStartMs = 0.0;

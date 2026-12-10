@@ -18,11 +18,28 @@ void Setlists::load()
         {
             Setlist s;
             s.name = e->getStringAttribute ("name", "Setlist");
-            for (auto* song : e->getChildWithTagNameIterator ("Song"))
+            for (auto* songXml : e->getChildWithTagNameIterator ("Song"))
             {
-                const int slot = song->getIntAttribute ("preset", -1);
-                if (isPositiveAndBelow (slot, PresetLibrary::numPresets))
-                    s.songs.push_back (slot);
+                Song song;
+                song.name = songXml->getStringAttribute ("name");
+
+                // 0.12.0 wrote one preset per song entry (<Song preset="N"/>): it becomes a song with that preset
+                if (songXml->hasAttribute ("preset"))
+                {
+                    const int slot = songXml->getIntAttribute ("preset", -1);
+                    if (isPositiveAndBelow (slot, PresetLibrary::numPresets))
+                        song.presets.push_back (slot);
+                }
+
+                for (auto* p : songXml->getChildWithTagNameIterator ("Preset"))
+                {
+                    const int slot = p->getIntAttribute ("slot", -1);
+                    if (isPositiveAndBelow (slot, PresetLibrary::numPresets) && (int) song.presets.size() < maxPresetsPerSong)
+                        song.presets.push_back (slot);
+                }
+
+                if (song.name.isNotEmpty() || ! song.presets.empty())
+                    s.songs.push_back (std::move (song));
             }
             lists.push_back (std::move (s));
         }
@@ -41,15 +58,20 @@ void Setlists::load()
 bool Setlists::save() const
 {
     XmlElement xml ("Setlists");
-    xml.setAttribute ("version", 1);
+    xml.setAttribute ("version", 2);
     xml.setAttribute ("active", active);
     xml.setAttribute ("position", position);
     for (auto& s : lists)
     {
         auto* e = xml.createNewChildElement ("Setlist");
         e->setAttribute ("name", s.name);
-        for (auto slot : s.songs)
-            e->createNewChildElement ("Song")->setAttribute ("preset", slot);
+        for (auto& song : s.songs)
+        {
+            auto* songXml = e->createNewChildElement ("Song");
+            songXml->setAttribute ("name", song.name);
+            for (auto slot : song.presets)
+                songXml->createNewChildElement ("Preset")->setAttribute ("slot", slot);
+        }
     }
 
     file.getParentDirectory().createDirectory();
@@ -64,6 +86,7 @@ void Setlists::changed()
         onChange();
 }
 
+//==============================================================================
 void Setlists::setActive (int i)
 {
     i = jlimit (0, (int) lists.size() - 1, i);
@@ -107,29 +130,33 @@ void Setlists::renameSetlist (int i, const String& name)
     changed();
 }
 
-int Setlists::getSong (int pos) const
+//==============================================================================
+Setlists::Song* Setlists::songAt (int pos)
 {
-    const auto& songs = getActive().songs;
-    return isPositiveAndBelow (pos, (int) songs.size()) ? songs[(size_t) pos] : -1;
+    auto& songs = lists[(size_t) active].songs;
+    return isPositiveAndBelow (pos, (int) songs.size()) ? &songs[(size_t) pos] : nullptr;
 }
 
-void Setlists::addSong (int presetSlot, int atPos)
+const Setlists::Song* Setlists::getSong (int pos) const
 {
-    if (! isPositiveAndBelow (presetSlot, PresetLibrary::numPresets))
-        return;
+    const auto& songs = getActive().songs;
+    return isPositiveAndBelow (pos, (int) songs.size()) ? &songs[(size_t) pos] : nullptr;
+}
 
+int Setlists::addSong (const String& name, int atPos)
+{
     auto& songs = lists[(size_t) active].songs;
-    if (isPositiveAndBelow (atPos, (int) songs.size() + 1))
-    {
-        songs.insert (songs.begin() + atPos, presetSlot);
-        if (position >= atPos)
-            ++position;
-    }
-    else
-    {
-        songs.push_back (presetSlot);
-    }
+    Song song;
+    song.name = name.trim();
+
+    if (! isPositiveAndBelow (atPos, (int) songs.size() + 1))
+        atPos = (int) songs.size();
+
+    songs.insert (songs.begin() + atPos, std::move (song));
+    if (position >= atPos)
+        ++position;
     changed();
+    return atPos;
 }
 
 void Setlists::removeSong (int pos)
@@ -159,6 +186,54 @@ void Setlists::moveSong (int pos, int delta)
     else if (position == to)
         position = pos;
     changed();
+}
+
+void Setlists::renameSong (int pos, const String& name)
+{
+    if (auto* s = songAt (pos))
+    {
+        s->name = name.trim();
+        changed();
+    }
+}
+
+//==============================================================================
+bool Setlists::addPreset (int song, int presetSlot)
+{
+    auto* s = songAt (song);
+    if (s == nullptr || ! isPositiveAndBelow (presetSlot, PresetLibrary::numPresets) || (int) s->presets.size() >= maxPresetsPerSong)
+        return false;
+
+    s->presets.push_back (presetSlot);
+    changed();
+    return true;
+}
+
+void Setlists::removePreset (int song, int index)
+{
+    auto* s = songAt (song);
+    if (s == nullptr || ! isPositiveAndBelow (index, (int) s->presets.size()))
+        return;
+
+    s->presets.erase (s->presets.begin() + index);
+    changed();
+}
+
+void Setlists::movePreset (int song, int index, int delta)
+{
+    auto* s = songAt (song);
+    const int to = index + delta;
+    if (s == nullptr || ! isPositiveAndBelow (index, (int) s->presets.size()) || ! isPositiveAndBelow (to, (int) s->presets.size()))
+        return;
+
+    std::swap (s->presets[(size_t) index], s->presets[(size_t) to]);
+    changed();
+}
+
+int Setlists::getPreset (int song, int index) const
+{
+    const auto* s = getSong (song);
+    return s != nullptr && isPositiveAndBelow (index, (int) s->presets.size()) ? s->presets[(size_t) index] : -1;
 }
 
 void Setlists::setPosition (int pos)

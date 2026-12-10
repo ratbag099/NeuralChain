@@ -175,7 +175,19 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
 
     tuner.onClose = [this] { toggleTuner(); };
 
-    stage.getLocation = [this] { return header.getLocation(); };
+    stage.getLocation = [this]
+    {
+        // SETLIST mode: where you are in the set ("SONG 3 OF 12 - HYSTERIA"), read from the floor
+        if (foot.getMode() == FootController::Mode::setlist && foot.setlists != nullptr && foot.setlists->getPosition() >= 0)
+        {
+            const int pos = foot.setlists->getPosition();
+            String line = "Song " + String (pos + 1) + " of " + String (foot.setlists->getNumSongs());
+            if (const auto* s = foot.setlists->getSong (pos); s != nullptr && s->name.isNotEmpty())
+                line << "  -  " << s->name;
+            return line;
+        }
+        return header.getLocation();
+    };
     stage.getName = [this] { return header.getName(); };
     stage.getCpu = [this] { return footer.getShownCpu(); };
     stage.getLevel = [this] { return footer.getShownLevel(); };

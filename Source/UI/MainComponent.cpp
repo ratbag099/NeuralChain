@@ -55,7 +55,20 @@ MainComponent::MainComponent (bool isPlugin)
     // only saved presets show on the pedals: a deleted slot reads "empty" even while its chain is still loaded
     foot->getPresetName = [this] (int i) { return ! library.exists (i) ? String() : (i == currentPreset ? currentName : library.nameOf (i)); };
     foot->setlists = &setlists;
-    setlists.onChange = [this] { if (foot != nullptr) foot->sendChangeMessage(); };
+    setlists.onChange = [this]
+    {
+        if (foot == nullptr)
+            return;
+        foot->sendChangeMessage();
+        if (foot->getMode() == FootController::Mode::setlist)
+            prepareNeighbours (currentPreset);   // the song's presets (it or the setlist changed)
+    };
+    foot->onSetlistMode = [this]
+    {
+        prepareNeighbours (currentPreset);
+        if (! engine.isGapless())
+            view->showMessage ("SETLIST: turn on gapless preset changes (AUDIO) so changes inside a song do not drop out.", 9000);
+    };
     if (foot->hasLiveLogic())
         Logger::writeToLog ("Blackstar Live Logic found");
 
@@ -506,21 +519,41 @@ void MainComponent::loadPreset (int index)
 
 void MainComponent::prepareNeighbours (int index)
 {
-    std::vector<int> order { index + 1, index - 1 };
-    const int bank = PresetLibrary::bankOf (index);
-    for (int i = 0; i < PresetLibrary::perBank; ++i)
-        order.push_back (bank * PresetLibrary::perBank + i);
+    std::vector<int> order;
+    size_t most = 4;
+
+    const bool inSetlist = foot != nullptr && foot->getMode() == FootController::Mode::setlist && foot->getShownSong() >= 0;
+    if (inSetlist)
+    {
+        const int song = foot->getShownSong();
+        // SETLIST: every preset of the song, so a change inside the song never waits for a plugin; then the next
+        // song's first preset and the previous song's (PREV / NEXT SONG)
+        for (int i = 0; i < Setlists::maxPresetsPerSong; ++i)
+            order.push_back (setlists.getPreset (song, i));
+        order.push_back (setlists.getPreset (song + 1, 0));
+        order.push_back (setlists.getPreset (song - 1, 0));
+        most = order.size();
+    }
+    else
+    {
+        order = { index + 1, index - 1 };
+        const int bank = PresetLibrary::bankOf (index);
+        for (int i = 0; i < PresetLibrary::perBank; ++i)
+            order.push_back (bank * PresetLibrary::perBank + i);
+    }
 
     std::vector<std::unique_ptr<XmlElement>> chains;
     std::set<int> seen { index };
 
     for (auto i : order)
     {
+        if (i < 0 && inSetlist)   // no such song / preset
+            continue;
         i = (i + PresetLibrary::numPresets) % PresetLibrary::numPresets;
         if (seen.insert (i).second && library.exists (i))
             if (auto xml = parseXML (library.fileFor (i)))
                 chains.push_back (std::move (xml));
-        if (chains.size() >= 4)
+        if (chains.size() >= most)
             break;
     }
 
@@ -764,14 +797,14 @@ void MainComponent::showSetlists()
     auto box = std::make_unique<SetlistBox> (setlists);
     box->getCurrentPreset = [this] { return currentPreset; };
     box->getPresetName = [this] (int i) { return ! library.exists (i) ? String() : (i == currentPreset ? currentName : library.nameOf (i)); };
-    box->onPlaySong = [this] (int pos)
+    box->onPlay = [this] (int song, int index)
     {
-        // like the SETLIST footswitches: the song becomes the current one and its preset loads
-        setlists.setPosition (pos);
-        if (const int slot = setlists.getSong (pos); slot >= 0)
-            loadPreset (slot);
-        if (foot != nullptr && foot->getMode() == FootController::Mode::setlist)
-            foot->setMode (FootController::Mode::setlist);   // the page follows the song
+        // like the SETLIST footswitches: the song becomes the current one and the preset loads
+        const int slot = setlists.getPreset (song, index);
+        if (slot < 0)
+            return;
+        setlists.setPosition (song);
+        loadPreset (slot);
     };
     CallOutBox::launchAsynchronously (std::move (box), view->getScreenBounds().withSizeKeepingCentre (10, 10), nullptr);
 }
