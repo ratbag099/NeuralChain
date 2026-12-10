@@ -637,6 +637,12 @@ void AppView::showSwitchMenu (int sw)
         showLooperBox();   // long press in LOOPER mode: the looper panel
         return;
     }
+    else if (mode == FootController::Mode::setlist)
+    {
+        if (onShowSetlists)
+            onShowSetlists();   // long press in SETLIST mode: edit the setlists
+        return;
+    }
     else
     {
         return;

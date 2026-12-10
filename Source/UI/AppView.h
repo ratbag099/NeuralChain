@@ -65,6 +65,7 @@ public:
     void confirm (const String& title, const String& message, const String& okText, bool danger, std::function<void()> onOk);
 
     std::function<void()> onMenu, onPrevPreset, onNextPreset, onFullscreen;
+    std::function<void()> onShowSetlists;          // long press of a footswitch in SETLIST mode
     std::function<void (int)> onLoadPreset, onSavePresetAt, onDeletePreset, onEditPresetTags;
     /** A/B compare: 0 nothing to compare, 1 edits, 2 on A (edits), 3 on B (saved). */
     std::function<int()> getCompareState;

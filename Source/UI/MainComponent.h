@@ -5,6 +5,7 @@
 #include "Modules/ModuleCatalog.h"
 #include "Plugins/PluginScanner.h"
 #include "Presets/PresetLibrary.h"
+#include "Presets/Setlists.h"
 #include "UI/AppView.h"
 #include "UI/PluginWindow.h"
 #include "UI/Theme.h"
@@ -82,6 +83,8 @@ private:
     PluginScanner scanner { formatManager, knownList };
     ModuleCatalog catalog;
     PresetLibrary library;
+    Setlists setlists;
+    void showSetlists();
     std::unique_ptr<FootController> foot;
     std::map<SlotProcessor*, std::unique_ptr<PluginWindow>> windows;
 

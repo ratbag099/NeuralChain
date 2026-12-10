@@ -502,9 +502,36 @@ void FootController::tap (int sw)
             }
             break;
         }
+
+        case Mode::setlist:
+            if (setlists == nullptr || setlists->getNumSongs() == 0)
+                break;
+            if (sw < PresetLibrary::perBank)
+            {
+                loadSong (setlistPage + sw);
+            }
+            else
+            {
+                // PREV / NEXT SONG: from the song playing (or from the page when none is)
+                const int pos = setlists->getPosition();
+                const int from = pos >= 0 ? pos : (sw == 4 ? setlistPage + 1 : setlistPage - 1);
+                loadSong (jlimit (0, setlists->getNumSongs() - 1, from + (sw == 4 ? -1 : 1)));
+            }
+            break;
     }
 
     sendChangeMessage();
+}
+
+void FootController::loadSong (int pos)
+{
+    if (setlists == nullptr || ! isPositiveAndBelow (pos, setlists->getNumSongs()))
+        return;
+
+    setlists->setPosition (pos);
+    setlistPage = pos - pos % PresetLibrary::perBank;
+    if (onLoadPreset)
+        onLoadPreset (setlists->getSong (pos));
 }
 
 void FootController::setBrowseBank (int bank)
@@ -518,6 +545,11 @@ void FootController::setMode (Mode m)
     mode = m;
     if (mode == Mode::presets && getCurrentPreset)
         browseBank = PresetLibrary::bankOf (getCurrentPreset());
+    if (mode == Mode::setlist && setlists != nullptr)
+    {
+        const int pos = jmax (0, setlists->getPosition());
+        setlistPage = pos - pos % PresetLibrary::perBank;
+    }
 
     AppSettings::get().setValue ("footMode", (int) mode);
     sendChangeMessage();
@@ -536,6 +568,7 @@ String FootController::modeName (Mode m)
         case Mode::stomps:  return "STOMPS";
         case Mode::presets: return "PRESETS";
         case Mode::looper:  return "LOOPER";
+        case Mode::setlist: return "SETLIST";
     }
     return {};
 }
@@ -675,9 +708,50 @@ FootController::SwitchInfo FootController::describe (int sw) const
             }
             break;
         }
+
+        case Mode::setlist:
+        {
+            const Colour songColour (0xfff4a261);
+            const int numSongs = setlists != nullptr ? setlists->getNumSongs() : 0;
+            const int pos = setlists != nullptr ? setlists->getPosition() : -1;
+
+            if (sw < PresetLibrary::perBank)
+            {
+                const int song = setlistPage + sw;
+                if (song < numSongs)
+                {
+                    const int slot = setlists->getSong (song);
+                    info.label = getPresetName ? getPresetName (slot) : String();
+                    if (info.label.isEmpty())
+                        info.label = "empty slot";
+                    info.sub = String (song + 1) + "  " + PresetLibrary::shortLocation (slot);
+                    info.colour = songColour;
+                    info.lit = pos == song;
+                }
+                else
+                {
+                    info.label = "-";
+                    info.sub = numSongs == 0 && sw == 0 ? "empty setlist" : String();
+                    info.colour = Colour (0xff3a3f4b);
+                    info.enabled = false;
+                }
+            }
+            else
+            {
+                const bool prev = sw == 4;
+                info.label = prev ? "PREV SONG" : "NEXT SONG";
+                const int target = pos >= 0 ? pos + (prev ? -1 : 1) : setlistPage;
+                info.sub = isPositiveAndBelow (target, numSongs) && getPresetName
+                               ? getPresetName (setlists->getSong (target))
+                               : (setlists != nullptr ? setlists->getActive().name : String());
+                info.colour = Colour (0xffe6e8ec);
+                info.enabled = numSongs > 0;
+            }
+            break;
+        }
     }
 
-    if (sw == 5 && mode != Mode::presets)
+    if (sw == 5 && mode != Mode::presets && mode != Mode::setlist)
     {
         info.label = "MODE";
         info.sub = "next: " + next;
@@ -686,7 +760,7 @@ FootController::SwitchInfo FootController::describe (int sw) const
 
     if (sw == 3 && hasLiveLogic()) info.hold = "HOLD: CLICK";
     if (sw == 4) info.hold = "HOLD: TUNER";
-    if (sw == 5) info.hold = mode == Mode::presets ? "HOLD: MODE" : "TAP / HOLD";
+    if (sw == 5) info.hold = mode == Mode::presets || mode == Mode::setlist ? "HOLD: MODE" : "TAP / HOLD";
 
     return info;
 }

@@ -2,6 +2,7 @@
 #include "Common.h"
 #include "Audio/ChainEngine.h"
 #include <bitset>
+#include "Presets/Setlists.h"
 
 /** The six footswitches - on screen and on a MIDI foot controller such as the Blackstar Live Logic.
 
@@ -22,6 +23,8 @@
       STOMPS   stomp 1  stomp 2  stomp 3  stomp 4  stomp 5 hold: TUNER MODE (next)
       PRESETS  A        B        C        D        BANK - hold: TUNER BANK +  hold: MODE
       LOOPER   REC/PLAY/DUB  STOP (hold: CLEAR)  UNDO (hold: REDO)  SAVE LOOP  RECORD (hold: TUNER)  MODE
+      SETLIST  song 1   song 2   song 3   song 4   PREV SONG hold: TUNER  NEXT SONG  hold: MODE
+               (songs of the active setlist, four per page; the page follows the song that is playing)
     On the controller, holding switch 4 starts / stops the metronome in every mode.
     While the tuner is open any switch closes it. */
 class FootController final : public ChangeBroadcaster,
@@ -31,8 +34,8 @@ class FootController final : public ChangeBroadcaster,
 {
 public:
     static constexpr int numSwitches = 6;
-    enum class Mode { scenes = 0, stomps, presets, looper };
-    static constexpr int numModes = 4;
+    enum class Mode { scenes = 0, stomps, presets, looper, setlist };   // saved as numbers: add new modes at the end
+    static constexpr int numModes = 5;
 
     struct Config
     {
@@ -82,6 +85,11 @@ public:
     std::function<bool()> isTunerOpen;
     std::function<void (int sw)> onSwitchMenu;    // long-press of an on-screen switch without a hold action
 
+    /** SETLIST mode: the setlists to step through (owned by the app; nullptr = none). */
+    Setlists* setlists = nullptr;
+    /** SETLIST mode: the first song shown on switches 1-4. */
+    int getSetlistPage() const noexcept          { return setlistPage; }
+
     /** Plugin version: MIDI from the DAW track. Called from the audio thread only: no locks, no allocation. */
     void handleHostMidi (const MidiMessage& m);
 
@@ -123,6 +131,8 @@ private:
     Config config;
     Mode mode = Mode::scenes;
     int browseBank = 0;
+    int setlistPage = 0;                        // SETLIST mode: page of four songs on switches 1-4
+    void loadSong (int pos);                    // SETLIST mode: plays song pos of the active setlist
     int learnStep = -1;
     std::array<int, numSwitches> learned {};   // CCs taught so far - used only once all six are in
     int learnPending = -1;                     // momentary: the CC pressed, waiting for its release

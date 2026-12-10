@@ -1,5 +1,6 @@
 #include "UI/MainComponent.h"
 #include "UI/TouchMenu.h"
+#include "UI/SetlistBox.h"
 #include "Audio/OutputEq.h"
 #include "Native/NativeBlocks.h"
 #include "Audio/Tempo.h"
@@ -11,7 +12,8 @@
 #include "Settings/SessionMonitor.h"
 
 MainComponent::MainComponent (bool isPlugin)
-    : pluginMode (isPlugin), library (AppSettings::get().getPresetsDir())
+    : pluginMode (isPlugin), library (AppSettings::get().getPresetsDir()),
+      setlists (AppSettings::get().getPresetsDir().getSiblingFile ("setlists.xml"))
 {
     startTimeMs = Time::getMillisecondCounter();
     LookAndFeel::setDefaultLookAndFeel (&lnf);   // (inside a DAW this is the plugin's own copy of JUCE)
@@ -52,6 +54,8 @@ MainComponent::MainComponent (bool isPlugin)
     foot->getCurrentPreset = [this] { return currentPreset; };
     // only saved presets show on the pedals: a deleted slot reads "empty" even while its chain is still loaded
     foot->getPresetName = [this] (int i) { return ! library.exists (i) ? String() : (i == currentPreset ? currentName : library.nameOf (i)); };
+    foot->setlists = &setlists;
+    setlists.onChange = [this] { if (foot != nullptr) foot->sendChangeMessage(); };
     if (foot->hasLiveLogic())
         Logger::writeToLog ("Blackstar Live Logic found");
 
@@ -74,6 +78,7 @@ MainComponent::MainComponent (bool isPlugin)
     view->onPrevPreset = [this] { stepPreset (-1); };
     view->onNextPreset = [this] { stepPreset (1); };
     view->onLoadPreset = [this] (int i) { loadPreset (i); };
+    view->onShowSetlists = [this] { showSetlists(); };
     view->onSavePresetAt = [this] (int i) { savePresetAt (i); };
     view->onDeletePreset = [this] (int i) { deletePreset (i); };
     view->onEditPresetTags = [this] (int i) { editTags (i); };
@@ -731,6 +736,23 @@ void MainComponent::exportChain()
     });
 }
 
+void MainComponent::showSetlists()
+{
+    auto box = std::make_unique<SetlistBox> (setlists);
+    box->getCurrentPreset = [this] { return currentPreset; };
+    box->getPresetName = [this] (int i) { return ! library.exists (i) ? String() : (i == currentPreset ? currentName : library.nameOf (i)); };
+    box->onPlaySong = [this] (int pos)
+    {
+        // like the SETLIST footswitches: the song becomes the current one and its preset loads
+        setlists.setPosition (pos);
+        if (const int slot = setlists.getSong (pos); slot >= 0)
+            loadPreset (slot);
+        if (foot != nullptr && foot->getMode() == FootController::Mode::setlist)
+            foot->setMode (FootController::Mode::setlist);   // the page follows the song
+    };
+    CallOutBox::launchAsynchronously (std::move (box), view->getScreenBounds().withSizeKeepingCentre (10, 10), nullptr);
+}
+
 void MainComponent::showMenu()
 {
     const bool autoSave = (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true);
@@ -757,6 +779,7 @@ void MainComponent::showMenu()
     m.addItem (15, "Metronome settings ...");
     m.addItem (16, "Looper and recording ...");
     m.addItem (21, "Jam to a saved loop ...");
+    m.addItem (22, "Setlists ...");
     m.addItem (11, "Save edits when switching presets", true, autoSave);
     m.addItem (18, "Keep one of each plugin loaded (faster presets, more memory)", true,
                (bool) AppSettings::get().getValue ("keepOneOfEach", true));
@@ -794,6 +817,7 @@ void MainComponent::showMenu()
             case 15: safe->view->openMetronome(); break;
             case 16: safe->view->openLooper(); break;
             case 21: safe->view->showLoops(); break;
+            case 22: safe->showSetlists(); break;
             case 18:
                 AppSettings::get().setValue ("keepOneOfEach", ! (bool) AppSettings::get().getValue ("keepOneOfEach", true));
                 safe->updateWarmPlugins();

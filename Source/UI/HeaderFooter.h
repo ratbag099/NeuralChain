@@ -87,7 +87,7 @@ private:
 
     ChainEngine& engine;
     FootController& foot;
-    SegmentedControl modes { { "SCENES", "STOMPS", "PRESETS", "LOOPER" } };
+    SegmentedControl modes { { "SCENES", "STOMPS", "PRESETS", "LOOPER", "SETLIST" } };   // in FootController::Mode order
     BarButton clickButton { "CLICK 120", true }, clickMenuButton { {} };   // metronome start / stop + its settings
     OwnedArray<BarButton> drawerButtons;
     BarButton fullscreenButton { {} };

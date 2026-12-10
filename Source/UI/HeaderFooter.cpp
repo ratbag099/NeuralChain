@@ -226,7 +226,7 @@ void FootswitchButton::mouseUp (const MouseEvent&)
 //==============================================================================
 FooterBar::FooterBar (ChainEngine& e, FootController& f) : engine (e), foot (f)
 {
-    modes.setFontSize (15.0f);
+    modes.setFontSize (14.0f);
     modes.setSelected ((int) foot.getMode());
     modes.onChange = [this] (int i) { foot.setMode ((FootController::Mode) i); };
     addAndMakeVisible (modes);
@@ -341,7 +341,7 @@ void FooterBar::resized()
     auto top = r.removeFromTop (52);
     r.removeFromTop (10);
 
-    modes.setBounds (top.removeFromLeft (334).withSizeKeepingCentre (334, 52));
+    modes.setBounds (top.removeFromLeft (420).withSizeKeepingCentre (420, 52));
     top.removeFromLeft (10);
     clickButton.setBounds (top.removeFromLeft (112).withSizeKeepingCentre (112, 48));
     top.removeFromLeft (4);
