@@ -195,7 +195,8 @@ private:
 
     // the inner plugin reports latency changes here (any thread); handled on the message thread
     void audioProcessorParameterChanged (AudioProcessor*, int, float) override {}
-    void audioProcessorChanged (AudioProcessor*, const ChangeDetails&) override;
+    // spelled out: AudioProcessor and AudioProcessorListener both bring a ChangeDetails into scope (ambiguous)
+    void audioProcessorChanged (AudioProcessor*, const AudioProcessorListener::ChangeDetails&) override;
     void handleAsyncUpdate() override;
 
     AudioBuffer<float> scratch;

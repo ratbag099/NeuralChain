@@ -30,7 +30,7 @@ SlotProcessor::~SlotProcessor()
     cancelPendingUpdate();
 }
 
-void SlotProcessor::audioProcessorChanged (AudioProcessor*, const ChangeDetails& details)
+void SlotProcessor::audioProcessorChanged (AudioProcessor*, const AudioProcessorListener::ChangeDetails& details)
 {
     if (details.latencyChanged)
         triggerAsyncUpdate();
