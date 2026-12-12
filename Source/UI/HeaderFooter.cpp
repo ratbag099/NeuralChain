@@ -171,7 +171,7 @@ void HeaderBar::paint (Graphics& g)
             g.setColour (Theme::control.brighter (0.08f));
             g.fillRoundedRectangle (lane, 4.0f);
             const float db = Decibels::gainToDecibels (meter[c], -60.0f);
-            const float frac = jmap (db, -60.0f, 0.0f, 0.0f, 1.0f);
+            const float frac = jlimit (0.0f, 1.0f, jmap (db, -60.0f, 0.0f, 0.0f, 1.0f));   // above 0 dBFS: full, not past the track
             g.setColour (db > -3.0f ? Theme::danger : (db > -12.0f ? Theme::warn : Theme::accent));
             g.fillRoundedRectangle (lane.withWidth (lane.getWidth() * frac), 4.0f);
         }

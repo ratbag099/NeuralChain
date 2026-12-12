@@ -413,9 +413,9 @@ bool FootController::hasHoldAction (int sw, bool fromScreen) const
 {
     // the same rules as holdAction, in the same order
     if (isTunerOpen && isTunerOpen())                    return true;
-    if (sw == 4 || sw == 5)                              return true;
-    if (mode == Mode::looper && (sw == 1 || sw == 2))    return true;
-    if (sw == 3 && ! fromScreen && onToggleMetronome)    return true;
+    if (sw == 2 && onToggleMetronome)                    return true;
+    if (sw == 3 || sw == 4 || sw == 5)                   return true;
+    if (mode == Mode::looper && (sw == 0 || sw == 1))    return true;
     if (fromScreen && onSwitchMenu)                      return true;
     return false;
 }
@@ -440,9 +440,23 @@ bool FootController::holdAction (int sw, bool fromScreen)
         return true;
     }
 
-    if (sw == 4)
+    // every mode, controller and screen: hold 3 = click, 4 = tuner, 5 = previous mode, 6 = next mode
+    if (sw == 2 && onToggleMetronome)
+    {
+        onToggleMetronome();
+        sendChangeMessage();
+        return true;
+    }
+
+    if (sw == 3)
     {
         if (onToggleTuner) onToggleTuner();
+        return true;
+    }
+
+    if (sw == 4)
+    {
+        previousMode();
         return true;
     }
 
@@ -452,24 +466,18 @@ bool FootController::holdAction (int sw, bool fromScreen)
         return true;
     }
 
+    // LOOPER: hold 1 = record the output, hold 2 = clear
+    if (mode == Mode::looper && sw == 0)
+    {
+        if (onToggleRecording) onToggleRecording();
+        sendChangeMessage();
+        return true;
+    }
+
     if (mode == Mode::looper && sw == 1)
     {
         Looper::get().clear();
         sendChangeMessage();
-        return true;
-    }
-
-    if (mode == Mode::looper && sw == 2)
-    {
-        Looper::get().redo();
-        sendChangeMessage();
-        return true;
-    }
-
-    // hold switch 4 on the controller: metronome on / off (on screen the long press keeps its menu)
-    if (sw == 3 && ! fromScreen && onToggleMetronome)
-    {
-        onToggleMetronome();
         return true;
     }
 
@@ -530,10 +538,10 @@ void FootController::tap (int sw)
             {
                 case 0:  looper.pressMain (tapMs); break;
                 case 1:  looper.pressStop (tapMs); break;
-                case 2:  if (looper.canUndo()) looper.undo(); else if (looper.canRedo()) looper.redo(); break;
-                case 3:  if (onSaveLoop) onSaveLoop(); break;
-                case 4:  if (onToggleRecording) onToggleRecording(); break;
-                case 5:  looper.toggleMute(); break;
+                case 2:  if (onSaveLoop) onSaveLoop(); break;
+                case 3:  looper.toggleMute(); break;
+                case 4:  if (looper.canUndo()) looper.undo(); break;
+                case 5:  if (looper.canRedo()) looper.redo(); break;
                 default: nextMode(); break;
             }
             break;
@@ -607,6 +615,11 @@ void FootController::nextMode()
     setMode ((Mode) (((int) mode + 1) % numModes));
 }
 
+void FootController::previousMode()
+{
+    setMode ((Mode) (((int) mode + numModes - 1) % numModes));
+}
+
 String FootController::modeName (Mode m)
 {
     switch (m)
@@ -630,6 +643,7 @@ FootController::SwitchInfo FootController::describe (int sw) const
 {
     SwitchInfo info;
     const auto next = modeName ((Mode) (((int) mode + 1) % numModes));
+    const auto prev = modeName ((Mode) (((int) mode + numModes - 1) % numModes));
 
     switch (mode)
     {
@@ -659,7 +673,7 @@ FootController::SwitchInfo FootController::describe (int sw) const
                 else
                 {
                     info.label = "-";
-                    info.sub = "hold to assign";
+                    info.sub = sw < 2 ? "hold to assign" : "assign from a block";
                     info.colour = Colour (0xff3a3f4b);
                     info.enabled = false;
                 }
@@ -722,40 +736,35 @@ FootController::SwitchInfo FootController::describe (int sw) const
                     info.sub = "from the top";
                     info.colour = white;
                     info.enabled = state != Looper::State::empty || looper.getWaiting() != 0;
-                    info.hold = "HOLD: CLEAR";
                     break;
 
                 case 2:
-                    info.label = looper.canUndo() || ! looper.canRedo() ? "UNDO" : "REDO";
-                    info.sub = "last overdub";
-                    info.colour = Colour (0xffe9c46a);
-                    info.enabled = looper.canUndo() || looper.canRedo();
-                    info.hold = "HOLD: REDO";
-                    break;
-
-                case 3:
                     info.label = "SAVE LOOP";
                     info.sub = "to a WAV file";
                     info.colour = Colour (0xff5fd0e6);
                     info.enabled = looper.hasLoop();
                     break;
 
-                case 4:
-                {
-                    const bool rec = Recorder::get().isRecording();
-                    info.label = rec ? "STOP REC" : "RECORD";
-                    info.sub = rec ? mmss (Recorder::get().getSeconds()) : "the output";
-                    info.colour = red;
-                    info.lit = rec;
-                    break;
-                }
-
-                case 5:
+                case 3:
                     info.label = looper.isMuted() ? "UNMUTE" : "MUTE";
                     info.sub = looper.isMuted() ? "loop muted" : "the loop, in time";
                     info.colour = Colour (0xffa77be8);
                     info.lit = looper.isMuted();
                     info.enabled = looper.hasLoop();
+                    break;
+
+                case 4:
+                    info.label = "UNDO";
+                    info.sub = "last overdub";
+                    info.colour = Colour (0xffe9c46a);
+                    info.enabled = looper.canUndo();
+                    break;
+
+                case 5:
+                    info.label = "REDO";
+                    info.sub = "last undo";
+                    info.colour = Colour (0xffe9c46a);
+                    info.enabled = looper.canRedo();
                     break;
 
                 default:
@@ -816,8 +825,18 @@ FootController::SwitchInfo FootController::describe (int sw) const
         }
     }
 
-    if (sw == 3 && hasLiveLogic()) info.hold = "HOLD: CLICK";
-    if (sw == 4) info.hold = "HOLD: TUNER";
+    if (mode == Mode::looper && sw == 0)
+    {
+        // hold 1 = record the output; while recording the hold label shows the time
+        const auto& rec = Recorder::get();
+        info.hold = rec.isRecording() ? "HOLD: STOP REC " + String ((int) rec.getSeconds() / 60) + ":"
+                                            + String ((int) rec.getSeconds() % 60).paddedLeft ('0', 2)
+                                      : String ("HOLD: RECORD");
+    }
+    if (mode == Mode::looper && sw == 1) info.hold = "HOLD: CLEAR";
+    if (sw == 2 && onToggleMetronome)    info.hold = "HOLD: CLICK";
+    if (sw == 3) info.hold = "HOLD: TUNER";
+    if (sw == 4) info.hold = "HOLD: " + prev;   // every mode: hold switch 5 = previous mode
     if (sw == 5) info.hold = "HOLD: " + next;   // every mode: hold switch 6 = next mode
 
     return info;

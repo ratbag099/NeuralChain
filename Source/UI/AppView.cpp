@@ -208,6 +208,25 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
     grid.onAddBlock = [this] (CellPos p) { showPicker (p, nullptr); };
     grid.onBlockMenu = [this] (SlotProcessor* s) { showBlockMenu (s); };
     grid.onMixMenu = [this] (int path) { showMixBox (path); };
+    grid.onRemoveLane = [this] (int path)
+    {
+        int count = 0;
+        for (int c = 0; c < ChainEngine::numCols; ++c)
+            if (engine.getAt ({ path, 1, c }) != nullptr)
+                ++count;
+
+        confirm ("Remove the parallel lane?",
+                 String (count) + (count == 1 ? " block" : " blocks") + " in the parallel lane and their scene settings, "
+                 "stomp switches and expression mappings are removed from this preset.",
+                 "REMOVE", true, [safe = SafePointer<AppView> (this), path]
+        {
+            if (safe == nullptr)
+                return;
+            for (int c = 0; c < ChainEngine::numCols; ++c)
+                if (auto* s = safe->engine.getAt ({ path, 1, c }))
+                    safe->engine.removeModule (s);
+        });
+    };
     grid.onError = [this] (const String& m) { showMessage (m, 4000); };
 
     gear.onOpenBlock = [this] (SlotProcessor* s) { openEditor (s); };
@@ -731,15 +750,11 @@ void AppView::showSwitchMenu (int sw)
 
     if (mode == FootController::Mode::scenes && sw < ChainEngine::numScenes)
     {
-        m.addSectionHeader (engine.getSceneName (sw));
-        m.addItem (1, "Rename ...");
-        PopupMenu copy;
-        for (int i = 0; i < ChainEngine::numScenes; ++i)
-            if (i != sw)
-                copy.addItem (10 + i, "to " + engine.getSceneName (i));
-        m.addSubMenu ("Copy this scene", copy);
+        showSceneMenu (sw);
+        return;
     }
-    else if (mode == FootController::Mode::stomps && sw < ChainEngine::numStomps)
+
+    if (mode == FootController::Mode::stomps && sw < ChainEngine::numStomps)
     {
         m.addSectionHeader ("Stomp switch " + String (sw + 1));
         int id = 100;
@@ -770,19 +785,7 @@ void AppView::showSwitchMenu (int sw)
             return;
 
         auto& eng = safe->engine;
-        if (r == 1)
-        {
-            AppOverlay::askText (*safe, "Rename scene", {}, eng.getSceneName (sw), [safe, sw] (const String& name)
-            {
-                if (safe != nullptr)
-                    safe->engine.setSceneName (sw, name.toUpperCase().substring (0, 14));
-            }, 14);
-        }
-        else if (r >= 10 && r < 10 + ChainEngine::numScenes)
-        {
-            eng.copyScene (sw, r - 10);
-        }
-        else if (r == 99)
+        if (r == 99)
         {
             if (auto* p = eng.getStomp (sw))
                 eng.setStomp (sw, nullptr), ignoreUnused (p);
@@ -795,6 +798,50 @@ void AppView::showSwitchMenu (int sw)
                 eng.setStomp (sw, all[(size_t) (r - 100)]);
         }
     });
+}
+
+void AppView::showSceneMenu (int scene)
+{
+    PopupMenu m;
+    m.addSectionHeader (engine.getSceneName (scene));
+    m.addItem (1, "Rename ...");
+    PopupMenu copy;
+    for (int i = 0; i < ChainEngine::numScenes; ++i)
+        if (i != scene)
+            copy.addItem (10 + i, "to " + engine.getSceneName (i));
+    m.addSubMenu ("Copy this scene", copy);
+
+    TouchMenu::showAtMouse (m, this, [safe = SafePointer<AppView> (this), scene] (int r)
+    {
+        if (safe == nullptr || r == 0)
+            return;
+
+        if (r == 1)
+        {
+            AppOverlay::askText (*safe, "Rename scene", {}, safe->engine.getSceneName (scene), [safe, scene] (const String& name)
+            {
+                if (safe != nullptr)
+                    safe->engine.setSceneName (scene, name.toUpperCase().substring (0, 14));
+            }, 14);
+        }
+        else if (r >= 10 && r < 10 + ChainEngine::numScenes)
+        {
+            safe->engine.copyScene (scene, r - 10);
+        }
+    });
+}
+
+Rectangle<float> AppView::sceneChipArea() const
+{
+    auto t = toolbarArea.toFloat().withTrimmedLeft (330.0f).withTrimmedRight (330.0f);
+    return t.withSizeKeepingCentre (jmin (t.getWidth(), 340.0f), 40.0f);
+}
+
+void AppView::mouseUp (const MouseEvent& e)
+{
+    // the scene chip in the toolbar: rename / copy the current scene (switch holds 3-6 are click / tuner / modes)
+    if (e.mouseWasClicked() && sceneChipArea().contains (e.position))
+        showSceneMenu (engine.getCurrentScene());
 }
 
 void AppView::showMixBox (int path)
@@ -1181,10 +1228,9 @@ void AppView::paint (Graphics& g)
     g.fillAll (Theme::bg);
 
     // current scene in the toolbar (the footswitches show it too)
-    auto t = toolbarArea.toFloat().withTrimmedLeft (330.0f).withTrimmedRight (330.0f);
     const int sc = engine.getCurrentScene();
     const auto colour = FootController::sceneColour (sc);
-    auto chip = t.withSizeKeepingCentre (jmin (t.getWidth(), 340.0f), 40.0f);
+    auto chip = sceneChipArea();
     g.setColour (colour.withAlpha (0.12f));
     g.fillRoundedRectangle (chip, 20.0f);
     g.setColour (colour);

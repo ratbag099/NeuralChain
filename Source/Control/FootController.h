@@ -17,15 +17,16 @@
       EXP 1 / 2   - send CCs; map them to any knob with MIDI learn (long-press a knob).
       Clock       - the Live Logic's MIDI clock (internal clock + its tap switch) sets the plugins' tempo.
 
-    Footswitch layout (tap / hold):
-               1        2        3        4        5                  6
-      SCENES   A        B        C        D        E   hold: TUNER    F        hold: MODE
-      STOMPS   stomp 1  stomp 2  stomp 3  stomp 4  stomp 5 hold: TUNER stomp 6  hold: MODE
-      PRESETS  A        B        C        D        BANK - hold: TUNER BANK +  hold: MODE
-      LOOPER   REC/PLAY/DUB  STOP (hold: CLEAR)  UNDO (hold: REDO)  SAVE LOOP  RECORD (hold: TUNER)  MUTE (hold: MODE)
-      SETLIST  preset 1 preset 2 preset 3 preset 4 PREV SONG hold: TUNER  NEXT SONG  hold: MODE
+    Footswitch layout (taps):
+               1        2        3        4        5          6
+      SCENES   A        B        C        D        E          F
+      STOMPS   stomp 1  stomp 2  stomp 3  stomp 4  stomp 5    stomp 6
+      PRESETS  A        B        C        D        BANK -     BANK +
+      LOOPER   REC/PLAY/DUB  STOP  SAVE LOOP  MUTE  UNDO  REDO
+      SETLIST  preset 1 preset 2 preset 3 preset 4 PREV SONG  NEXT SONG
                (the presets of the current song of the active setlist; prev / next load that song's first preset)
-    On the controller, holding switch 4 starts / stops the metronome in every mode.
+    Holds, every mode, controller and screen: 3 = CLICK (metronome on / off), 4 = TUNER, 5 = previous mode,
+    6 = next mode. LOOPER: hold 1 = RECORD the output, hold 2 = CLEAR. On screen, holding 1 or 2 otherwise opens that switch's menu.
     While the tuner is open any switch closes it. */
 class FootController final : public ChangeBroadcaster,
                              private MidiInputCallback,
@@ -63,6 +64,7 @@ public:
     Mode getMode() const noexcept                 { return mode; }
     void setMode (Mode);
     void nextMode();
+    void previousMode();
     static String modeName (Mode);
 
     SwitchInfo describe (int sw) const;
@@ -80,7 +82,7 @@ public:
     std::function<int()> getCurrentPreset;
     std::function<String (int presetIndex)> getPresetName;
     std::function<void()> onToggleTuner;
-    std::function<void()> onToggleMetronome;      // hold switch 4 on the controller
+    std::function<void()> onToggleMetronome;      // hold switch 3
     std::function<void()> onSaveLoop, onToggleRecording;   // LOOPER mode
     std::function<bool()> isTunerOpen;
     std::function<void (int sw)> onSwitchMenu;    // long-press of an on-screen switch without a hold action

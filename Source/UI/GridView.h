@@ -29,6 +29,7 @@ public:
     std::function<void (CellPos)> onAddBlock;
     std::function<void (SlotProcessor*)> onBlockMenu;
     std::function<void (int path)> onMixMenu;
+    std::function<void (int path)> onRemoveLane;   // REMOVE LANE tapped on a lane that holds blocks (asks first)
     std::function<void (const String&)> onError;
 
     void paint (Graphics&) override;
@@ -48,6 +49,8 @@ private:
     void timerCallback() override;
     std::optional<std::pair<int, int>> cellAt (Point<float>) const;
     Rectangle<float> rowLabelArea (int row) const;
+    /** The REMOVE LANE button in the lane's label row (empty when the lane is collapsed). */
+    Rectangle<float> laneRemoveArea() const;
     void paintTile (Graphics&, SlotProcessor*, Rectangle<float>, float alpha);
     void paintBigTile (Graphics&, SlotProcessor*, Rectangle<float>, float alpha, float a);
     static Rectangle<float> ledArea (Rectangle<float> tile);

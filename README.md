@@ -1,4 +1,4 @@
-# NeuralChain (v0.14.0)
+# NeuralChain (v0.15.0)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
@@ -6,6 +6,16 @@ blocks (which also run natively on Linux / Steam Deck). Quad Cortex-style grid w
 and presets on six footswitches (made for the Blackstar Live Logic), a tuner, metronome, looper and recorder,
 TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+
+## New in 0.15
+
+- **Footswitch holds are the same in every mode**, on screen and on the controller: hold 3 = click (metronome on /
+  off), hold 4 = tuner, hold 5 = previous mode, hold 6 = next mode.
+- **New LOOPER layout**: 1 = REC / PLAY / DUB (hold: record the output), 2 = STOP (hold: clear), 3 = SAVE LOOP,
+  4 = MUTE, 5 = UNDO, 6 = REDO (plus the holds above on 3-6). The looper panel is in the menu (Looper).
+- **Scene menu**: tap the scene name in the toolbar to rename / copy the current scene.
+- **REMOVE LANE** next to the parallel lane's title: closes an empty lane, or (after asking) removes the lane's blocks.
+- Linux: no thin light border round the app; the output meters no longer run past their track above 0 dBFS.
 
 ## New in 0.14 - Steam Deck UI
 
@@ -203,7 +213,7 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
   (changeable), LOAD LOOP, loop level. It runs on the master output, so it takes no block and keeps playing while
   you change presets. Free length up to 90 s (kept in samples, so locking it to bars can come later). Long-press a
   switch in LOOPER mode for the looper panel.
-- **Recording**: RECORD (switch 5 in LOOPER mode, or the looper panel) records what you hear (with the loop, without
+- **Recording**: RECORD (hold switch 1 in LOOPER mode, or the looper panel) records what you hear (with the loop, without
   the click) to a 24-bit WAV in `Documents\NeuralChain Recordings`.
 - **Spillover** (AUDIO, on by default, needs gapless): on a preset change the old preset stops getting the guitar but
   its delay / reverb tails ring out (released when quiet, at most 10 s).
@@ -286,7 +296,7 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
  GRID     IN 1  [comp][drive][amp][cab][eq][delay][reverb][ + ]  OUT 1
           LANE              [ + ] ...       [chorus][octaver]
  FOOTER   [SCENES | STOMPS | PRESETS]  TEMPO  MASTER       PRESETS PLUGINS MIDI AUDIO  [ ]
-          [ 1 ] [ 2 ] [ 3 ] [ 4 ] [ 5 hold: tuner ] [ 6 hold: mode ]
+          [ 1 ] [ 2 ] [ 3 hold: click ] [ 4 hold: tuner ] [ 5 hold: prev mode ] [ 6 hold: next mode ]
 ```
 
 - **Grid**: tap a block to edit it, tap an empty slot to add one, long-press a block for its menu (on/off, swap,
@@ -308,24 +318,25 @@ Six footswitches, the same on screen and on the Live Logic (tap = press and rele
 
 | Mode | 1 | 2 | 3 | 4 | 5 | 6 |
 |------|---|---|---|---|---|---|
-| SCENES  | scene A | B | C | D | E (hold: tuner) | F (hold: next mode) |
-| STOMPS  | stomp 1 | 2 | 3 | 4 | 5 (hold: tuner) | 6 (hold: next mode) |
-| PRESETS | preset A | B | C | D | bank - (hold: tuner) | bank + (hold: next mode) |
-| LOOPER  | rec / play / dub | stop (hold: clear) | undo (hold: redo) | save loop | record output (hold: tuner) | mute loop (hold: next mode) |
-| SETLIST | song preset 1 | 2 | 3 | 4 | previous song (hold: tuner) | next song (hold: next mode) |
+| SCENES  | scene A | B | C | D | E | F |
+| STOMPS  | stomp 1 | 2 | 3 | 4 | 5 | 6 |
+| PRESETS | preset A | B | C | D | bank - | bank + |
+| LOOPER  | rec / play / dub (hold: record output) | stop (hold: clear) | save loop | mute loop | undo | redo |
+| SETLIST | song preset 1 | 2 | 3 | 4 | previous song | next song |
+| **hold** (every mode) | | | click on / off | tuner | previous mode | next mode |
 
 - **Scenes** (A-F per preset) store which blocks are on, the amp channel, cab and - in KNOBS: THIS SCENE mode -
-  every knob you turn. Switch to ALL SCENES in the block editor to change a knob everywhere at once. Long-press a
-  scene switch on screen to rename it or copy it to another scene.
+  every knob you turn. Switch to ALL SCENES in the block editor to change a knob everywhere at once. Tap the scene
+  name in the toolbar (or long-press scene switch A / B on screen) to rename it or copy it to another scene.
 - **Stomps**: each of switches 1-6 turns a block on/off. New pedals are assigned automatically; change it in the
-  block menu or by long-pressing a stomp switch on screen.
+  block menu (any switch) or by long-pressing stomp switch 1 or 2 on screen.
 - **Presets**: 32 banks of 4 (A-D), stored in `%APPDATA%\NeuralChain\presets`. PRESETS (footer) lists them; tap to
   load, or choose SAVE HERE / DELETE first. Edits are saved when you switch presets (menu: "Save edits when switching
   presets"), Ctrl+S saves. Your 0.3 chain becomes preset 01A on the first start.
-- **Tuner**: hold switch 5, press T or use the menu. The output is muted while it is open; any switch closes it.
+- **Tuner**: hold switch 4, press T or use the menu. The output is muted while it is open; any switch closes it.
 - **Tempo / metronome**: CLICK in the footer (settings: the button next to it, with TAP), or let the Live Logic's MIDI
   clock set the tempo - delays and modulation in the plugins and the metronome follow it.
-- **Looper**: the fourth footswitch mode (REC/PLAY/DUB, STOP, UNDO, SAVE LOOP, RECORD, MODE).
+- **Looper**: the fourth footswitch mode (REC/PLAY/DUB, STOP, SAVE LOOP, MUTE, UNDO, REDO; hold 1 = record the output, hold 2 = clear).
 
 ### Blackstar Live Logic setup
 
@@ -479,9 +490,3 @@ powershell -ExecutionPolicy Bypass -File tools\sync-build.ps1 -Zip "$HOME\Downlo
 
 1. Tune the parameter matching from the profiles
 2. Load plugins in parallel (separate-process mode)
-3. Footswitch holds: hold switch 5 = previous mode (next to switch 6 = next mode), and move the other holds down
-   one switch:
-   - every mode except the looper: hold switch 3 = click, hold switch 4 = tuner
-   - looper mode: hold switch 1 = clear, hold switch 2 = click, hold switch 3 = redo (unchanged),
-     hold switch 4 = tuner
-   - every mode: hold switch 5 = previous mode, hold switch 6 = next mode

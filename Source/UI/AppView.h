@@ -83,6 +83,7 @@ public:
     void resized() override;
     void paint (Graphics&) override;
     void paintOverChildren (Graphics&) override;
+    void mouseUp (const MouseEvent&) override;
 
 private:
     public:
@@ -143,6 +144,8 @@ private:
     void showBlockMenu (SlotProcessor*);
     void showStompMenu (SlotProcessor*);
     void showSwitchMenu (int sw);
+    void showSceneMenu (int scene);         // rename / copy a scene (scene switch long-press, or tap the toolbar chip)
+    Rectangle<float> sceneChipArea() const;
     void showMixBox (int path);
     void showMasterBox();
     void showCpuBox();

@@ -98,6 +98,8 @@ public:
             // stretched by Game Mode's compositor, which makes everything blurry. No saved window state.
             setUsingNativeTitleBar (false);
             setTitleBarHeight (0);
+            setBackgroundColour (Colours::black);   // no grey edge where the content does not reach
+            setDropShadowEnabled (false);
             setContentOwned (new MainComponent(), true);
             setResizable (false, false);
             centreWithSize (1280, 800);
@@ -132,6 +134,13 @@ public:
         {
             JUCEApplication::getInstance()->systemRequestedQuit();
         }
+
+#if JUCE_LINUX
+        // no window frame at all: JUCE draws a 1 px border round a window without a native title bar (and keeps
+        // it until kiosk mode is on) - a thin light line round the whole app on the Steam Deck
+        BorderSize<int> getBorderThickness() const override           { return {}; }
+        BorderSize<int> getContentComponentBorder() const override    { return {}; }
+#endif
 
     private:
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainWindow)

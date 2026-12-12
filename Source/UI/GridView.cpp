@@ -29,6 +29,27 @@ Rectangle<float> GridView::rowLabelArea (int row) const
     return { 0.0f, y, (float) getWidth(), labelH };
 }
 
+namespace
+{
+    const char* laneTitle (bool active)  { return active ? "PARALLEL LANE" : "PARALLEL LANE - add a block to split the signal"; }
+    Font laneLabelFont()                 { return Theme::font (16.0f, true).withExtraKerningFactor (0.08f); }
+    constexpr float removeW = 150.0f;
+}
+
+Rectangle<float> GridView::laneRemoveArea() const
+{
+    if (laneCollapsed())
+        return {};
+
+    // right after the lane's title, left of the mix read-out (the right 40 % opens the mix box)
+    const bool active = engine.getLane (path).active;
+    const auto l = rowLabelArea (1);
+    const float titleW = GlyphArrangement::getStringWidth (laneLabelFont(), laneTitle (active));
+    const float maxX = active ? l.getWidth() * 0.6f - removeW - 8.0f : l.getRight() - removeW;
+    const float x = jmax (0.0f, jmin (titleW + 18.0f, maxX));
+    return { x, l.getY(), removeW, l.getHeight() };
+}
+
 Rectangle<float> GridView::cellArea (int row, int col) const
 {
     const float cellW = ((float) getWidth() - cellGap * (float) (ChainEngine::numCols - 1)) / (float) ChainEngine::numCols;
@@ -272,8 +293,19 @@ void GridView::paint (Graphics& g)
 
         auto l = rowLabelArea (1);
         if (! laneCollapsed())
-        drawFittedLine (g, lane.active ? "PARALLEL LANE" : "PARALLEL LANE - add a block to split the signal",
-                        l, Justification::centredLeft, labelFont, Theme::dim2);
+        {
+            const auto rm = laneRemoveArea();
+            drawFittedLine (g, laneTitle (lane.active), l.withRight (rm.getX() - 8.0f), Justification::centredLeft,
+                            labelFont, Theme::dim2);
+
+            // REMOVE LANE: closes the empty lane, or (after asking) deletes the lane's blocks
+            g.setColour (Theme::outline2);
+            g.drawRoundedRectangle (rm.reduced (0.5f), rm.getHeight() * 0.5f, 1.5f);
+            Icons::draw (g, Icons::get (Icons::close), rm.withWidth (rm.getHeight()).reduced (6.0f).translated (6.0f, 0.0f),
+                         Theme::dim2, 2.0f);
+            drawFittedLine (g, "REMOVE LANE", rm.withTrimmedLeft (rm.getHeight() + 6.0f), Justification::centredLeft,
+                            Theme::font (13.0f, true).withExtraKerningFactor (0.06f), Theme::dim2);
+        }
         if (lane.active)
         {
             const auto mix = "MIX   A " + String (engine.getLaneGainDb (path, 0), 1) + " dB   B "
@@ -561,6 +593,18 @@ void GridView::mouseUp (const MouseEvent& e)
 
     if (! e.mouseWasClicked())
         return;
+
+    if (laneRemoveArea().expanded (4.0f, 3.0f).contains (e.position))
+    {
+        // an empty lane just closes; one with blocks closes once they are removed (the app asks first)
+        laneOpen = false;
+        ropes.clear();
+        ropesStarted = false;
+        repaint();
+        if (engine.getLane (path).active && onRemoveLane)
+            onRemoveLane (path);
+        return;
+    }
 
     if ((rowLabelArea (1).withTrimmedLeft ((float) getWidth() * 0.6f).contains (e.position) && engine.getLane (path).active)
         || rowLabelArea (0).withTrimmedLeft ((float) getWidth() * 0.7f).expanded (0.0f, 8.0f).contains (e.position))
