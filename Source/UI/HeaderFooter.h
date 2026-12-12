@@ -6,7 +6,7 @@
 #include "UI/Widgets.h"
 
 /** Top of the screen: menu, previous / next preset, BANK · PRESET and the big preset name (readable from a few
-    metres), the one GATE and the one TRANSPOSE. */
+    metres). On the right: the metronome (CLICK, its settings), MUTE, the master level with its meter and the CPU. */
 class HeaderBar final : public Component,
                         private Timer
 {
@@ -19,10 +19,15 @@ public:
     void setPreset (const String& location, const String& name, bool edited);
     const String& getLocation() const noexcept      { return location; }
     const String& getName() const noexcept          { return name; }
-    /** Re-reads gate / transpose from the engine (after a preset was loaded). */
+    /** Called after a preset was loaded (refreshes what the header shows from the engine). */
     void syncFromEngine();
 
+    /** Output peak (linear, with release) and audio CPU load (0..1) as the header shows them. */
+    float getShownLevel() const noexcept            { return jmax (meter[0], meter[1]); }
+    float getShownCpu() const noexcept              { return cpu; }
+
     std::function<void()> onMenu, onPrevious, onNext, onPresetName;
+    std::function<void()> onMaster, onCpu, onMetronome;
 
     void resized() override;
     void paint (Graphics&) override;
@@ -33,11 +38,13 @@ private:
 
     ChainEngine& engine;
     BarButton menuButton { {} }, prevButton { {} }, nextButton { {} };
-    RoundToggle gatePower { "gate" };
-    std::unique_ptr<KnobComponent> gateKnob, transposeKnob;
-    Rectangle<int> nameArea, gatePill, transposePill;
+    BarButton clickButton { "CLICK 120", true }, clickMenuButton { {} };   // metronome start / stop + its settings
+    BarButton muteButton { {}, true, Theme::danger };                      // silences the output
+    Rectangle<int> nameArea, panelArea, masterArea, cpuArea;
     String location, name;
-    bool edited = false, gateWasOpen = false;
+    bool edited = false;
+    float meter[2] = { 0.0f, 0.0f };
+    float cpu = 0.0f;
 };
 
 /** One of the six footswitches, mirroring the hardware (tap / hold work the same on screen). */
@@ -57,29 +64,49 @@ private:
     FootController::SwitchInfo info;
 };
 
-/** Bottom of the screen: footswitch mode, metronome, master level, the drawers and the six footswitches. */
+/** The footswitch modes (SCENES, STOMPS, PRESETS, LOOPER, SETLIST) as five thin strips of colour. The selected one
+    is wide and carries the name; changing mode animates the strips (the old one shrinks, the new one grows). */
+class ModeStrips final : public Component,
+                         private Timer
+{
+public:
+    ModeStrips();
+
+    static StringArray names();
+    static Colour colourFor (int mode);
+
+    void setMode (int mode, bool animate = true);
+    int getMode() const noexcept            { return selected; }
+
+    std::function<void (int)> onPick;       // a strip was tapped
+
+    void paint (Graphics&) override;
+    void mouseUp (const MouseEvent&) override;
+
+private:
+    void timerCallback() override;
+    std::array<Rectangle<float>, 5> stripAreas() const;
+
+    int selected = 0;
+    std::array<float, 5> grow { { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f } };   // 0 = thin strip, 1 = wide strip with the name
+};
+
+/** Bottom of the screen: the mode strips and the six footswitches. */
 class FooterBar final : public Component,
                         private ChangeListener,
                         private Timer
 {
 public:
-    /** Output peak (linear, with release) and audio CPU load (0..1) as the footer shows them. */
-    float getShownLevel() const noexcept    { return jmax (meter[0], meter[1]); }
-    float getShownCpu() const noexcept      { return cpu; }
-    static constexpr int height = 196;
-    enum Drawer { presets = 0, plugins, midi, audio, numDrawers };
+    static constexpr int height = 220;
 
     FooterBar (ChainEngine&, FootController&);
     ~FooterBar() override;
 
-    void setActiveDrawer (int drawerOrMinusOne);
-
-    std::function<void (int)> onDrawer;
-    std::function<void()> onFullscreen, onMaster, onCpu, onMetronome;
+    /** The footswitch mode changed (from the pedal, a hold or a tap on a strip) - not called for the first state. */
+    std::function<void (int mode)> onModeChanged;
 
     void resized() override;
     void paint (Graphics&) override;
-    void mouseUp (const MouseEvent&) override;
 
 private:
     void changeListenerCallback (ChangeBroadcaster*) override;
@@ -87,13 +114,7 @@ private:
 
     ChainEngine& engine;
     FootController& foot;
-    SegmentedControl modes { { "SCENES", "STOMPS", "PRESETS", "LOOPER", "SETLIST" } };   // in FootController::Mode order
-    BarButton clickButton { "CLICK 120", true }, clickMenuButton { {} };   // metronome start / stop + its settings
-    OwnedArray<BarButton> drawerButtons;
-    BarButton fullscreenButton { {} };
-    BarButton muteButton { {}, true, Theme::danger };   // next to the master level: silences the output
+    ModeStrips strips;
     OwnedArray<FootswitchButton> switches;
-    Rectangle<int> masterArea, cpuArea;
-    float meter[2] = { 0.0f, 0.0f };
-    float cpu = 0.0f;
+    int lastMode = -1;
 };

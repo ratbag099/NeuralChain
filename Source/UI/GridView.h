@@ -21,7 +21,7 @@ public:
     explicit GridView (ChainEngine&);
     ~GridView() override;
 
-    void setPath (int p)                           { path = p; ropes.clear(); ropesStarted = false; repaint(); }
+    void setPath (int p)                           { path = p; laneOpen = false; ropes.clear(); ropesStarted = false; repaint(); }
     int getPath() const noexcept                   { return path; }
     void setHighlighted (SlotProcessor* s)         { highlighted = s; repaint(); }
 
@@ -49,6 +49,7 @@ private:
     std::optional<std::pair<int, int>> cellAt (Point<float>) const;
     Rectangle<float> rowLabelArea (int row) const;
     void paintTile (Graphics&, SlotProcessor*, Rectangle<float>, float alpha);
+    void paintBigTile (Graphics&, SlotProcessor*, Rectangle<float>, float alpha, float a);
     static Rectangle<float> ledArea (Rectangle<float> tile);
 
     /** Amp / cab / EQ group: the clasp on top of the group (tap = group / ungroup), and the dragged set. */
@@ -88,6 +89,9 @@ private:
 
     ChainEngine& engine;
     int path = 0;
+    bool laneOpen = false;                         // the user opened the (empty) parallel lane
+    bool laneCollapsed() const                     { return ! laneOpen && ! engine.getLane (path).active; }
+    static bool isBigTile (Rectangle<float> r)     { return r.getHeight() > 180.0f; }
     SlotProcessor* highlighted = nullptr;
 
     // touch state

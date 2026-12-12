@@ -1,4 +1,6 @@
 #pragma once
+#include "UI/GatePanel.h"
+#include "UI/MainMenuPanel.h"
 #include "Common.h"
 #include "Control/FootController.h"
 #include "Presets/PresetLibrary.h"
@@ -17,10 +19,10 @@
 
 /** Everything the user sees, laid out on a 1200 x 800 design surface (MainComponent scales it uniformly):
 
-        HEADER     menu  < BANK 03 · PRESET B / Petrucci Lead >          GATE / TRANSPOSE
+        HEADER     menu  < BANK 03 · PRESET B / Petrucci Lead >          CLICK  MUTE  MASTER  CPU
         TOOLBAR    [GRID | GEAR | STAGE]        scene              [INPUT 1 | INPUT 2] or [+ ADD INPUT 2]
         CONTENT    grid (main row + parallel lane) or gear view
-        FOOTER     [SCENES | STOMPS | PRESETS | LOOPER]  CLICK [=]  MASTER   PRESETS PLUGINS MIDI AUDIO  [ ]
+        FOOTER     five thin mode strips (the active one wide + labelled), six footswitches
                    six footswitches
 
     Overlays: block editor, block picker, tuner, stage view, drawers. */
@@ -44,6 +46,10 @@ public:
     void refreshPresets()                           { presetsPanel.refresh(); }
 
     void toggleDrawer (int index);
+    /** The main menu panel (in the app, not a popup). */
+    void showMenuPanel (std::vector<MainMenuPanel::Column>, std::function<void (int)> onPick, std::function<void (int)> onToggle);
+    void closeMenuPanel();
+    bool isMenuPanelOpen() const                    { return menuPanel != nullptr; }
     void showPluginPresets()                        { if (openDrawer != pluginPresetsDrawer) toggleDrawer (pluginPresetsDrawer); }
     void showLoops()                                { if (openDrawer != loopsDrawer) toggleDrawer (loopsDrawer); }   // jam to a saved loop
     /** The capture / IR browser for a built-in block (NAM, IR). */
@@ -64,7 +70,7 @@ public:
     /** Touch-friendly yes / no question over everything. */
     void confirm (const String& title, const String& message, const String& okText, bool danger, std::function<void()> onOk);
 
-    std::function<void()> onMenu, onPrevPreset, onNextPreset, onFullscreen;
+    std::function<void()> onMenu, onPrevPreset, onNextPreset;
     std::function<void()> onShowSetlists;          // long press of a footswitch in SETLIST mode
     std::function<void (int)> onLoadPreset, onSavePresetAt, onDeletePreset, onEditPresetTags;
     std::function<void (int from, int to)> onMovePreset;   // drag in PRESETS (already confirmed)
@@ -79,7 +85,9 @@ public:
     void paintOverChildren (Graphics&) override;
 
 private:
-    enum DrawerIndex { presetsDrawer = 0, pluginsDrawer, midiDrawer, audioDrawer, paramsDrawer, pluginPresetsDrawer, capturesDrawer, loopsDrawer };
+    public:
+    enum DrawerIndex { presetsDrawer = 0, pluginsDrawer, midiDrawer, audioDrawer, paramsDrawer, pluginPresetsDrawer, capturesDrawer, loopsDrawer, gateDrawer };
+private:
 
     /** Two fingers on the blocks: spread = gear view, pinch = grid. */
     struct Pinch final : public MouseListener
@@ -182,6 +190,11 @@ private:
     ModuleParamsPanel paramsPanel;
     MidiPanel midiPanel;
     AudioPanel audioPanel;
+    GateTransposePanel gatePanel;
+    std::unique_ptr<MainMenuPanel> menuPanel;
+    Backdrop menuBackdrop;
+    struct ModeFlash;
+    std::unique_ptr<ModeFlash> modeFlash;
 
     std::unique_ptr<ConfirmBox> confirmBox;
     int openDrawer = -1;

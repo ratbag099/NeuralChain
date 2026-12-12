@@ -1,4 +1,5 @@
 #include "UI/SetlistBox.h"
+#include "UI/Overlay.h"
 #include "Presets/PresetLibrary.h"
 #include "UI/TouchMenu.h"
 
@@ -227,16 +228,11 @@ void SetlistBox::showSetlistMenu()
 
 void SetlistBox::askName (const String& title, const String& initial, std::function<void (const String&)> done)
 {
-    auto* w = new AlertWindow (title, {}, MessageBoxIconType::NoIcon);
-    w->addTextEditor ("name", initial);
-    w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
-    w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
-    w->enterModalState (true, ModalCallbackFunction::create ([w, done = std::move (done)] (int ok)
+    AppOverlay::askText (*this, title, {}, initial, [done = std::move (done)] (const String& name)
     {
-        if (ok == 1)
-            if (const auto name = w->getTextEditorContents ("name").trim().substring (0, 40); name.isNotEmpty())
-                done (name);
-    }), true);
+        if (name.isNotEmpty())
+            done (name.substring (0, 40));
+    }, 40);
 }
 
 //==============================================================================
@@ -273,7 +269,7 @@ void SetlistBox::SongModel::paintListBoxItem (int row, Graphics& g, int width, i
     drawFittedLine (g, String (row + 1), r.removeFromLeft (36.0f), Justification::centredLeft, Theme::font (18.0f, true), Theme::dim);
     const int n = (int) s->presets.size();
     drawFittedLine (g, n == 0 ? String ("no presets") : String (n) + (n == 1 ? " preset" : " presets"), r.removeFromRight (82.0f),
-                    Justification::centredRight, Theme::font (14.0f), n == 0 ? Theme::accentInk : Theme::faint);
+                    Justification::centredRight, Theme::font (15.0f), n == 0 ? Theme::accentInk : Theme::faint);
     drawFittedLine (g, owner.songTitle (row), r, Justification::centredLeft, Theme::font (19.0f, true), Theme::text);
 }
 
@@ -312,7 +308,7 @@ void SetlistBox::PresetModel::paintListBoxItem (int row, Graphics& g, int width,
     drawFittedLine (g, PresetLibrary::shortLocation (slot), r.removeFromLeft (50.0f), Justification::centredLeft, Theme::font (15.0f, true), Theme::faint);
     if (playing)
         drawFittedLine (g, "PLAYING", r.removeFromRight (80.0f), Justification::centredRight,
-                        Theme::font (13.0f, true).withExtraKerningFactor (0.1f), Theme::accentInk);
+                        Theme::font (15.0f, true).withExtraKerningFactor (0.1f), Theme::accentInk);
     const auto name = owner.getPresetName ? owner.getPresetName (slot) : String();
     drawFittedLine (g, name.isNotEmpty() ? name : String ("empty slot"), r, Justification::centredLeft,
                     Theme::font (18.0f, name.isNotEmpty()), name.isNotEmpty() ? Theme::text : Theme::faint);
@@ -380,14 +376,14 @@ void SetlistBox::resized()
 
 void SetlistBox::paint (Graphics& g)
 {
-    const auto label = Theme::font (14.0f, true).withExtraKerningFactor (0.1f);
+    const auto label = Theme::font (15.0f, true).withExtraKerningFactor (0.1f);
     drawFittedLine (g, "SETLISTS", titleArea.toFloat(), Justification::centredLeft, Theme::font (15.0f, true).withExtraKerningFactor (0.1f), Theme::dim);
     drawFittedLine (g, "SONGS", songsTitle.toFloat(), Justification::centredLeft, label, Theme::dim);
     const auto song = songTitle (selectedSong());
     drawFittedLine (g, song.isNotEmpty() ? "PRESETS OF " + song.toUpperCase() + "  (UP TO 4)" : String ("PRESETS"),
                     presetsTitle.toFloat(), Justification::centredLeft, label, Theme::dim);
     drawFittedLine (g, "Footswitch mode SETLIST: 1-4 = the song's presets (all kept loaded), 5 / 6 = previous / next song",
-                    hintArea.toFloat(), Justification::centredLeft, Theme::font (14.0f), Theme::faint);
+                    hintArea.toFloat(), Justification::centredLeft, Theme::font (15.0f), Theme::faint);
 }
 
 void SetlistBox::paintOverChildren (Graphics& g)

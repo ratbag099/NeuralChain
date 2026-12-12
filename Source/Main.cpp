@@ -93,6 +93,17 @@ public:
         explicit MainWindow (const String& name)
             : DocumentWindow (name, Colours::darkgrey, DocumentWindow::allButtons)
         {
+#if JUCE_LINUX
+            // Linux (Steam Deck): always full screen at exactly the display's size - a window of any other size is
+            // stretched by Game Mode's compositor, which makes everything blurry. No saved window state.
+            setUsingNativeTitleBar (false);
+            setTitleBarHeight (0);
+            setContentOwned (new MainComponent(), true);
+            setResizable (false, false);
+            centreWithSize (1280, 800);
+            setVisible (true);
+            Desktop::getInstance().setKioskModeComponent (this, false);
+#else
             setUsingNativeTitleBar (true);
             setContentOwned (new MainComponent(), true);
             setResizable (true, true);
@@ -105,11 +116,16 @@ public:
                 centreWithSize (1200, 800);
 
             setVisible (true);
+#endif
         }
 
         ~MainWindow() override
         {
+#if JUCE_LINUX
+            Desktop::getInstance().setKioskModeComponent (nullptr, false);
+#else
             AppSettings::get().setWindowState (getWindowStateAsString());
+#endif
         }
 
         void closeButtonPressed() override

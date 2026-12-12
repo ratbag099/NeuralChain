@@ -2,7 +2,7 @@
 
 namespace
 {
-    constexpr float labelH = 22.0f, labelGap = 6.0f, rowGap = 14.0f, cellGap = 8.0f;
+    constexpr float labelH = 22.0f, labelGap = 6.0f, rowGap = 14.0f, cellGap = 8.0f, barH = 52.0f, bigTile = 112.0f;
 }
 
 GridView::GridView (ChainEngine& e) : engine (e)
@@ -18,6 +18,12 @@ GridView::~GridView()
 
 Rectangle<float> GridView::rowLabelArea (int row) const
 {
+    if (laneCollapsed())
+    {
+        if (row == 0)
+            return { 0.0f, 0.0f, (float) getWidth(), labelH };
+        return { 0.0f, (float) getHeight() - barH, (float) getWidth(), 0.0f };   // no label: the bar is the lane
+    }
     const float cellH = ((float) getHeight() - 2.0f * (labelH + labelGap) - rowGap) * 0.5f;
     const float y = (float) row * (labelH + labelGap + cellH + rowGap);
     return { 0.0f, y, (float) getWidth(), labelH };
@@ -25,8 +31,14 @@ Rectangle<float> GridView::rowLabelArea (int row) const
 
 Rectangle<float> GridView::cellArea (int row, int col) const
 {
-    const float cellH = ((float) getHeight() - 2.0f * (labelH + labelGap) - rowGap) * 0.5f;
     const float cellW = ((float) getWidth() - cellGap * (float) (ChainEngine::numCols - 1)) / (float) ChainEngine::numCols;
+    if (laneCollapsed())
+    {
+        if (row == 0)
+            return { (float) col * (cellW + cellGap), labelH + labelGap, cellW, (float) getHeight() - barH - rowGap - labelH - labelGap };
+        return { (float) col * (cellW + cellGap), (float) getHeight() - barH, cellW, barH };   // slices of the bar
+    }
+    const float cellH = ((float) getHeight() - 2.0f * (labelH + labelGap) - rowGap) * 0.5f;
     const float y = rowLabelArea (row).getBottom() + labelGap;
     return { (float) col * (cellW + cellGap), y, cellW, cellH };
 }
@@ -77,8 +89,74 @@ void GridView::timerCallback()
 
 Rectangle<float> GridView::ledArea (Rectangle<float> tile)
 {
+    if (isBigTile (tile))   // the badge on the icon tile's top-right corner
+    {
+        const float x = tile.getCentreX() + bigTile * 0.5f;
+        return { x - 56.0f, tile.getY() + 6.0f, 64.0f, 64.0f };
+    }
     // the LED sits in the top-right corner; its touch area is the whole 52 x 58 corner of the tile
     return { tile.getRight() - 52.0f, tile.getY(), 52.0f, 58.0f };
+}
+
+void GridView::paintBigTile (Graphics& g, SlotProcessor* s, Rectangle<float> r, float alpha, float a)
+{
+    const auto& spec = s->getSpec();
+    const bool on = s->isEngaged();
+
+    auto inner = r.reduced (6.0f, 12.0f);
+    auto icon = inner.removeFromTop (bigTile).withSizeKeepingCentre (bigTile, bigTile);
+    Blocks::drawTypeTile (g, icon, spec, 22.0f, a);
+
+    // LED badge on the corner of the icon tile
+    auto led = Rectangle<float> (30.0f, 30.0f).withCentre ({ icon.getRight() - 6.0f, icon.getY() + 6.0f });
+    g.setColour (Theme::bg.withMultipliedAlpha (alpha));
+    g.fillEllipse (led.expanded (5.0f));
+    g.setColour ((on ? Theme::led : Theme::ledOff).withMultipliedAlpha (alpha));
+    g.fillEllipse (led.reduced (3.0f));
+    g.setColour ((on ? Theme::led.withAlpha (0.35f) : Theme::outline2).withMultipliedAlpha (alpha));
+    g.drawEllipse (led.reduced (0.5f), 1.5f);
+
+    inner.removeFromTop (8.0f);
+    const auto title = s->isPlaceholder() ? "NOT LOADED" : spec.title();
+    drawFittedLine (g, title, inner.removeFromTop (26.0f), Justification::centred, Theme::font (20.0f, true),
+                    (s->isPlaceholder() ? Theme::danger : Theme::text).withMultipliedAlpha (a));
+
+    String source = spec.sourceName();
+    const bool linked = engine.linkedAmpOf (s) != nullptr;
+    if (spec.role == ModuleRole::amp || linked)
+    {
+        const auto variants = s->getVariants().isEmpty() && linked ? engine.linkedAmpOf (s)->getVariants() : s->getVariants();
+        if (isPositiveAndBelow (s->getSelectedVariant(), variants.size()))
+            source = ModuleTypes::humanise (variants[s->getSelectedVariant()]).replace (" Amp", "") + String (CharPointer_UTF8 (" \xc2\xb7 ")) + source;
+    }
+    drawFittedLine (g, source, inner.removeFromTop (22.0f), Justification::centred, Theme::font (15.0f, false).boldened(),
+                    (linked ? Theme::warn.withAlpha (0.85f) : Theme::dim2).withMultipliedAlpha (a));
+    inner.removeFromTop (8.0f);
+
+    // pills: footswitch number | SC | 1X
+    struct Pill { String text; Colour fill, ink; float w; };
+    std::vector<Pill> pills;
+    const int sw = engine.stompIndexOf (s);
+    if (sw >= 0)
+        pills.push_back ({ String (sw + 1), Theme::control, Theme::text2, 34.0f });
+    if (engine.countSceneValues (s) > 0)
+        pills.push_back ({ "SC", Theme::accent.withAlpha (0.18f), Theme::accentInk, 38.0f });
+    if (s->isShared())
+        pills.push_back ({ "1X", Theme::shared.withAlpha (0.20f), Theme::shared, 38.0f });
+    if (! pills.empty())
+    {
+        float total = 6.0f * (float) (pills.size() - 1);
+        for (auto& p : pills) total += p.w;
+        float x = inner.getCentreX() - total * 0.5f;
+        for (auto& p : pills)
+        {
+            auto b = Rectangle<float> (x, inner.getY(), p.w, 26.0f);
+            g.setColour (p.fill.withMultipliedAlpha (alpha));
+            g.fillRoundedRectangle (b, 8.0f);
+            drawFittedLine (g, p.text, b, Justification::centred, Theme::font (15.0f, true), p.ink.withMultipliedAlpha (alpha));
+            x += p.w + 6.0f;
+        }
+    }
 }
 
 void GridView::paintTile (Graphics& g, SlotProcessor* s, Rectangle<float> r, float alpha)
@@ -102,6 +180,12 @@ void GridView::paintTile (Graphics& g, SlotProcessor* s, Rectangle<float> r, flo
     {
         g.setColour (Theme::outline2.withMultipliedAlpha (alpha));
         g.drawRoundedRectangle (r.reduced (0.5f), 18.0f, 1.0f);
+    }
+
+    if (isBigTile (r))
+    {
+        paintBigTile (g, s, r, alpha, a);
+        return;
     }
 
     auto inner = r.reduced (10.0f, 10.0f);
@@ -187,6 +271,7 @@ void GridView::paint (Graphics& g)
         drawFittedLine (g, outText, r.withTrimmedRight (20.0f), Justification::centredRight, labelFont, Theme::accentInk);
 
         auto l = rowLabelArea (1);
+        if (! laneCollapsed())
         drawFittedLine (g, lane.active ? "PARALLEL LANE" : "PARALLEL LANE - add a block to split the signal",
                         l, Justification::centredLeft, labelFont, Theme::dim2);
         if (lane.active)
@@ -216,9 +301,31 @@ void GridView::paint (Graphics& g)
     // --- cells
     const auto target = dragging ? cellAt (dragPos) : std::nullopt;
 
+    const bool collapsed = laneCollapsed();
+    if (collapsed)
+    {
+        auto bar = Rectangle<float> (0.0f, (float) getHeight() - barH, (float) getWidth(), barH);
+        const bool dropHere = target && target->first == 1;
+        g.setColour (Theme::sunken);
+        g.fillRoundedRectangle (bar, 16.0f);
+        Path outline;
+        outline.addRoundedRectangle (bar.reduced (1.0f), 16.0f);
+        Path dashed;
+        const float lengths[] = { 7.0f, 6.0f };
+        PathStrokeType (2.0f).createDashedStroke (dashed, outline, lengths, 2);
+        g.setColour (dropHere ? Theme::accent : Theme::outline2);
+        g.fillPath (dashed);
+        auto content = bar.reduced (0.0f, 0.0f);
+        Icons::draw (g, Icons::get (Icons::plus), content.withSizeKeepingCentre (26.0f, 26.0f).translated (-100.0f, 0.0f), dropHere ? Theme::accent : Theme::dim);
+        drawFittedLine (g, "PARALLEL LANE", content.withSizeKeepingCentre (200.0f, 30.0f).translated (24.0f, 0.0f), Justification::centredLeft,
+                        Theme::font (17.0f, true).withExtraKerningFactor (0.1f), dropHere ? Theme::accent : Theme::dim);
+    }
+
     for (int r = 0; r < ChainEngine::numRows; ++r)
         for (int c = 0; c < ChainEngine::numCols; ++c)
         {
+            if (collapsed && r == 1)
+                continue;
             auto area = cellArea (r, c);
             auto* s = engine.getAt ({ path, r, c });
             const bool isTarget = target && target->first == r && target->second == c;
@@ -464,6 +571,15 @@ void GridView::mouseUp (const MouseEvent& e)
 
     if (! pressedCell)
         return;
+
+    if (laneCollapsed() && pressedCell->first == 1 && p == nullptr)
+    {
+        laneOpen = true;
+        ropes.clear();
+        ropesStarted = false;
+        repaint();
+        return;
+    }
 
     if (p != nullptr)
     {

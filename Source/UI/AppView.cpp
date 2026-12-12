@@ -1,5 +1,6 @@
 #include "UI/AppView.h"
 #include "UI/TouchMenu.h"
+#include "UI/Overlay.h"
 #include "Audio/Looper.h"
 #include "Audio/Recorder.h"
 #include "Native/NativeBlocks.h"
@@ -73,13 +74,64 @@ static std::unique_ptr<KnobComponent> panKnob (const String& name, std::function
     return std::make_unique<KnobComponent> (c);
 }
 
+/** The name of the mode that was just switched to, across the whole screen in the strip's colour:
+    0.5 s fade in, 1 s fully visible, 0.5 s fade out. Lets clicks through. */
+struct AppView::ModeFlash final : public Component, private Timer
+{
+    ModeFlash() { setInterceptsMouseClicks (false, false); }
+
+    void start (const String& t, Colour c)
+    {
+        text = t; colour = c; startMs = Time::getMillisecondCounter();
+        setVisible (true);
+        toFront (false);
+        startTimerHz (60);
+        repaint();
+    }
+
+    float alpha() const
+    {
+        const float ms = (float) (Time::getMillisecondCounter() - startMs);
+        if (ms < 500.0f)  return ms / 500.0f;
+        if (ms < 1500.0f) return 1.0f;
+        return jmax (0.0f, 1.0f - (ms - 1500.0f) / 500.0f);
+    }
+
+    void timerCallback() override
+    {
+        if (Time::getMillisecondCounter() - startMs >= 2000)
+        {
+            stopTimer();
+            setVisible (false);
+            return;
+        }
+        repaint();
+    }
+
+    void paint (Graphics& g) override
+    {
+        const float a = alpha();
+        g.setColour (Colours::black.withAlpha (0.55f * a));
+        g.fillAll();
+        const auto f = Theme::font (150.0f, true).withExtraKerningFactor (0.1f);
+        g.setColour (colour.withAlpha (a));
+        g.setFont (f);
+        g.drawFittedText (text, getLocalBounds().reduced (20), Justification::centred, 1, 0.5f);
+    }
+
+    String text;
+    Colour colour;
+    uint32 startMs = 0;
+};
+
 AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, KnownPluginList& known,
                   AudioDeviceManager& dm, FootController& f, PresetLibrary& lib)
     : engine (e), catalog (cat), foot (f), library (lib),
       header (e), grid (e), gear (e), footer (e, f),
       editor (e), picker (e, cat), stage (e, f), pluginPresetsPanel (cat),
-      pluginsPanel (known, scanner, cat), paramsPanel (e), midiPanel (f, e), audioPanel (dm, e)
+      pluginsPanel (known, scanner, cat), paramsPanel (e), midiPanel (f, e), audioPanel (dm, e), gatePanel (e)
 {
+    setComponentID ("appview");
     addAndMakeVisible (header);
     addAndMakeVisible (grid);
     addChildComponent (gear);
@@ -136,11 +188,20 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
     header.onNext = [this] { if (onNextPreset) onNextPreset(); };
     header.onPresetName = [this] { toggleDrawer (presetsDrawer); };
 
-    footer.onDrawer = [this] (int d) { toggleDrawer (d); };
-    footer.onFullscreen = [this] { if (onFullscreen) onFullscreen(); };
-    footer.onMaster = [this] { showMasterBox(); };
-    footer.onCpu = [this] { showCpuBox(); };
-    footer.onMetronome = [this] { showMetronomeBox(); };
+    header.onMaster = [this] { showMasterBox(); };
+    header.onCpu = [this] { showCpuBox(); };
+    header.onMetronome = [this] { showMetronomeBox(); };
+
+    modeFlash = std::make_unique<ModeFlash>();
+    addChildComponent (*modeFlash);
+    footer.onModeChanged = [this] (int mode)
+    {
+        if (! tuner.isVisible())
+            modeFlash->start (ModeStrips::names()[mode], ModeStrips::colourFor (mode));
+    };
+
+    menuBackdrop.onClick = [this] { closeMenuPanel(); };
+    addChildComponent (menuBackdrop);
 
     // --- grid / gear
     grid.onOpenBlock = [this] (SlotProcessor* s) { openEditor (s); };
@@ -189,8 +250,8 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
         return header.getLocation();
     };
     stage.getName = [this] { return header.getName(); };
-    stage.getCpu = [this] { return footer.getShownCpu(); };
-    stage.getLevel = [this] { return footer.getShownLevel(); };
+    stage.getCpu = [this] { return header.getShownCpu(); };
+    stage.getLevel = [this] { return header.getShownLevel(); };
     stage.getPath = [this] { return currentPath(); };
     stage.onClose = [this] { toggleStageView(); };
     stage.onPrevPreset = [this] { if (onPrevPreset) onPrevPreset(); };
@@ -444,7 +505,6 @@ void AppView::toggleDrawer (int index)
         drawer.setContent (nullptr, {});
         drawer.setVisible (false);
         backdrop.setVisible (false);
-        footer.setActiveDrawer (-1);
         return;
     }
 
@@ -458,6 +518,7 @@ void AppView::toggleDrawer (int index)
         case pluginsDrawer:  content = &pluginsPanel; title = "PLUGINS"; break;
         case midiDrawer:     content = &midiPanel;    title = "MIDI  /  FOOT CONTROLLER"; break;
         case audioDrawer:    content = &audioPanel;   title = "AUDIO"; break;
+        case gateDrawer:     content = &gatePanel;    title = "GATE  &  TRANSPOSE"; break;
         case pluginPresetsDrawer: content = &pluginPresetsPanel; title = "PLUGIN PRESETS  (tap one to build the chain from it)"; break;
         case loopsDrawer:    content = &loopLibrary;  title = "SAVED LOOPS  (tap one to jam to it)"; break;
         case capturesDrawer:
@@ -474,7 +535,8 @@ void AppView::toggleDrawer (int index)
     backdrop.toFront (false);
     drawer.setVisible (true);
     drawer.toFront (false);
-    footer.setActiveDrawer (index < 4 ? index : (index == pluginPresetsDrawer ? (int) presetsDrawer : -1));
+    if (index == gateDrawer)
+        gatePanel.refresh();
     if (index == presetsDrawer)
         presetsPanel.refresh();
     if (index == pluginPresetsDrawer)
@@ -482,6 +544,31 @@ void AppView::toggleDrawer (int index)
     if (index == loopsDrawer)
         loopLibrary.refresh();
     resized();
+}
+
+void AppView::showMenuPanel (std::vector<MainMenuPanel::Column> columns, std::function<void (int)> onPick, std::function<void (int)> onToggle)
+{
+    closeMenuPanel();
+    menuPanel = std::make_unique<MainMenuPanel>();
+    menuPanel->setColumns (std::move (columns));
+    menuPanel->onPick = std::move (onPick);
+    menuPanel->onToggle = std::move (onToggle);
+    menuPanel->onClose = [safe = SafePointer<AppView> (this)] { if (safe != nullptr) safe->closeMenuPanel(); };
+    addAndMakeVisible (*menuPanel);
+    menuBackdrop.setVisible (true);
+    menuBackdrop.toFront (false);
+    menuPanel->toFront (false);
+    modeFlash->toFront (false);
+    resized();
+}
+
+void AppView::closeMenuPanel()
+{
+    menuBackdrop.setVisible (false);
+    if (menuPanel == nullptr)
+        return;
+    menuPanel->setVisible (false);
+    MessageManager::callAsync ([p = std::shared_ptr<MainMenuPanel> (std::move (menuPanel))] {});
 }
 
 void AppView::confirm (const String& title, const String& message, const String& okText, bool danger, std::function<void()> onOk)
@@ -504,6 +591,7 @@ bool AppView::closeOverlays()
     bool any = false;
 
     if (confirmBox != nullptr && confirmBox->isVisible()) { confirmBox->setVisible (false); confirmBox.reset(); return true; }
+    if (menuPanel != nullptr) { closeMenuPanel(); return true; }
 
     if (tuner.isVisible())  { toggleTuner(); any = true; }
     if (stage.isVisible())  { toggleStageView(); any = true; }
@@ -684,15 +772,11 @@ void AppView::showSwitchMenu (int sw)
         auto& eng = safe->engine;
         if (r == 1)
         {
-            auto* w = new AlertWindow ("Rename scene", {}, MessageBoxIconType::NoIcon);
-            w->addTextEditor ("name", eng.getSceneName (sw));
-            w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
-            w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
-            w->enterModalState (true, ModalCallbackFunction::create ([safe, w, sw] (int ok)
+            AppOverlay::askText (*safe, "Rename scene", {}, eng.getSceneName (sw), [safe, sw] (const String& name)
             {
-                if (safe != nullptr && ok == 1)
-                    safe->engine.setSceneName (sw, w->getTextEditorContents ("name").trim().toUpperCase().substring (0, 14));
-            }), true);
+                if (safe != nullptr)
+                    safe->engine.setSceneName (sw, name.toUpperCase().substring (0, 14));
+            }, 14);
         }
         else if (r >= 10 && r < 10 + ChainEngine::numScenes)
         {
@@ -729,8 +813,7 @@ void AppView::showMixBox (int path)
     box->add (panKnob ("Pan " + String (path + 1), [e, path] { return (double) e->getPathPan (path); },
                        [e, path] (double v) { e->setPathPan (path, (float) v); }));
     box->start();
-    CallOutBox::launchAsynchronously (std::move (box), grid.getScreenBounds().withHeight (grid.getHeight() / 2)
-                                                          .translated (0, grid.getHeight() / 2).withSizeKeepingCentre (200, 40), nullptr);
+    AppOverlay::show (*this, std::move (box), "OUTPUT " + String (path + 1) + " - MIX, LEVEL AND PAN");
 }
 
 namespace
@@ -929,13 +1012,14 @@ void AppView::showMasterBox()
     eq->setFontSize (15.0f);
     eq->onClick = [this]
     {
-        CallOutBox::launchAsynchronously (std::make_unique<OutputEqBox>(), footer.getScreenBounds().withHeight (60).withSizeKeepingCentre (200, 40), nullptr);
+        AppOverlay::dismiss (nullptr);
+        AppOverlay::show (*this, std::make_unique<OutputEqBox>(), "OUTPUT EQ");
     };
     if (OutputEq::get().getSettings().on)
         eq->setTextColour (Theme::accentInk);
     box->addButton (std::move (eq));
     box->start();
-    CallOutBox::launchAsynchronously (std::move (box), footer.getScreenBounds().withHeight (60).withSizeKeepingCentre (200, 40), nullptr);
+    AppOverlay::show (*this, std::move (box), "MASTER");
 }
 
 namespace
@@ -1009,14 +1093,12 @@ namespace
 
 void AppView::showCpuBox()
 {
-    CallOutBox::launchAsynchronously (std::make_unique<CpuBox> (engine),
-                                      footer.getScreenBounds().withHeight (60).withSizeKeepingCentre (200, 40), nullptr);
+    AppOverlay::show (*this, std::make_unique<CpuBox> (engine), "CPU");
 }
 
 void AppView::showMetronomeBox()
 {
-    CallOutBox::launchAsynchronously (std::make_unique<MetronomeBox> (engine),
-                                      footer.getScreenBounds().withHeight (60).withX (footer.getScreenX() + 330).withWidth (200), nullptr);
+    AppOverlay::show (*this, std::make_unique<MetronomeBox> (engine), "METRONOME");
 }
 
 void AppView::showLooperBox()
@@ -1026,7 +1108,7 @@ void AppView::showLooperBox()
     box->onToggleRecording = [this] { toggleRecording(); };
     box->onMessage = [this] (const String& m) { showMessage (m, 7000); };
     box->onShowLibrary = [this] { showLoops(); };
-    CallOutBox::launchAsynchronously (std::move (box), footer.getScreenBounds().withHeight (60).withSizeKeepingCentre (200, 40), nullptr);
+    AppOverlay::show (*this, std::move (box), "LOOPER AND RECORDING");
 }
 
 void AppView::saveLoop()
@@ -1083,6 +1165,10 @@ void AppView::resized()
     picker.setBounds (0, 0, getWidth(), getHeight() - FooterBar::height);
     tuner.setBounds (getLocalBounds());
     stage.setBounds (getLocalBounds());
+    modeFlash->setBounds (getLocalBounds());
+    menuBackdrop.setBounds (getLocalBounds());
+    if (menuPanel != nullptr)
+        menuPanel->setBounds (getLocalBounds().reduced (16, 14));
 
     backdrop.setBounds (0, 0, getWidth(), getHeight() - FooterBar::height);
     drawer.setBounds (overlay.reduced (16, 10));

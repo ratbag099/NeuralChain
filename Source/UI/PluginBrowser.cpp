@@ -95,13 +95,13 @@ void PluginBrowser::resized()
 {
     auto r = getLocalBounds();
 
-    auto top = r.removeFromTop (42);
+    auto top = r.removeFromTop (56);
     categoryBox.setBounds (top.removeFromRight (160).reduced (0, 1));
     top.removeFromRight (4);
     searchBox.setBounds (top.reduced (0, 1));
 
     r.removeFromTop (6);
-    auto buttons = r.removeFromTop (42);
+    auto buttons = r.removeFromTop (56);
     rescanButton.setBounds (buttons.removeFromLeft (110));
     buttons.removeFromLeft (4);
     addButton.setVisible (false);

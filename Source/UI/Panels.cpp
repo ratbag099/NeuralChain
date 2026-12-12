@@ -1,5 +1,6 @@
 #include "Settings/AppSettings.h"
 #include "UI/Panels.h"
+#include "UI/Overlay.h"
 #include "UI/ExpressionBox.h"
 #include "Plugins/WineBridge.h"
 
@@ -27,8 +28,8 @@ void DrawerFrame::setContent (Component* c, const String& t)
 void DrawerFrame::resized()
 {
     auto r = getLocalBounds().reduced (16, 10);
-    auto header = r.removeFromTop (44);
-    closeButton.setBounds (header.removeFromRight (120));
+    auto header = r.removeFromTop (56);
+    closeButton.setBounds (header.removeFromRight (140));
     r.removeFromTop (8);
 
     if (content != nullptr)
@@ -46,8 +47,8 @@ void DrawerFrame::paint (Graphics& g)
     g.drawRoundedRectangle (r.reduced (0.5f), 16.0f, 1.0f);
 
     g.setColour (Theme::text);
-    g.setFont (Theme::font (20.0f, true));
-    g.drawText (title, 20, 10, getWidth() - 180, 44, Justification::centredLeft, true);
+    g.setFont (Theme::font (22.0f, true));
+    g.drawText (title, 20, 10, getWidth() - 200, 56, Justification::centredLeft, true);
 }
 
 //==============================================================================
@@ -162,7 +163,7 @@ struct ModuleParamsPanel::Row final : public Component
         if (! editable)
         {
             g.setColour (Theme::dim);
-            g.setFont (Theme::font (12.0f));
+            g.setFont (Theme::font (15.0f));
             g.drawText ("plugin window only", getWidth() - 132, getHeight() - 16, 122, 14, Justification::centredRight);
         }
     }
@@ -405,7 +406,7 @@ void PluginsPanel::paint (Graphics& g)
         g.setFont (Theme::font (16.0f, true));
         g.drawText ("Windows plugins (Bottles)", r.removeFromTop (26), Justification::centredLeft);
         g.setColour (bottlesText.contains ("NOT installed") ? Theme::warn : Theme::text2);
-        g.setFont (Theme::font (13.0f));
+        g.setFont (Theme::font (15.0f));
         g.drawFittedText (bottlesText, r.removeFromTop (150), Justification::topLeft, 11, 0.85f);
         r.removeFromTop (6);
     }
@@ -415,7 +416,7 @@ void PluginsPanel::paint (Graphics& g)
     g.drawText ("Skipped plugins", r.removeFromTop (26), Justification::centredLeft);
 
     g.setColour (skippedText.isEmpty() ? Theme::dim : Theme::warn);
-    g.setFont (Theme::font (14.0f));
+    g.setFont (Theme::font (15.0f));
     g.drawFittedText (skippedText.isEmpty() ? String ("None - every plugin loaded during the scan.") : skippedText,
                       r.withTrimmedBottom (8), Justification::topLeft, 20, 0.9f);
 }
@@ -523,7 +524,7 @@ void MidiPanel::refreshMaps()
         b->onClick = [this, i, b]
         {
             // the pedal setup: heel / toe, range, curve, live view - and REMOVE
-            CallOutBox::launchAsynchronously (std::make_unique<ExpressionBox> (engine, i), b->getScreenBounds(), nullptr);
+            AppOverlay::show (*this, std::make_unique<ExpressionBox> (engine, i), "EXPRESSION PEDAL");
         };
         addAndMakeVisible (b);
     }
@@ -566,21 +567,21 @@ void MidiPanel::resized()
     d.removeFromBottom (12);
     for (auto* b : deviceButtons)
     {
-        b->setBounds (d.removeFromTop (48));
+        b->setBounds (d.removeFromTop (56));
         d.removeFromTop (8);
     }
 
     auto s = setupArea.withTrimmedTop (34);
     {
-        auto row = s.removeFromTop (44);
+        auto row = s.removeFromTop (56);
         channelBox.setBounds (row.removeFromLeft (170));
         row.removeFromLeft (10);
         learnButton.setBounds (row);
     }
     s.removeFromTop (10);
-    auto ccRow1 = s.removeFromTop (44);
+    auto ccRow1 = s.removeFromTop (56);
     s.removeFromTop (6);
-    auto ccRow2 = s.removeFromTop (44);
+    auto ccRow2 = s.removeFromTop (56);
     for (int i = 0; i < FootController::numSwitches; ++i)
     {
         auto& row = i < 3 ? ccRow1 : ccRow2;
@@ -588,16 +589,16 @@ void MidiPanel::resized()
         ccBoxes[i]->setBounds (cell.withTrimmedLeft (34).reduced (2, 0));
     }
     s.removeFromTop (10);
-    switchType.setBounds (s.removeFromTop (46));
+    switchType.setBounds (s.removeFromTop (56));
     s.removeFromTop (10);
-    holdArea = s.removeFromTop (46);
+    holdArea = s.removeFromTop (56);
     holdLess.setBounds (holdArea.withTrimmedLeft (230).removeFromLeft (50));
     holdMore.setBounds (holdArea.withTrimmedLeft (290).removeFromLeft (50));
 
     auto m = mapsArea.withTrimmedTop (34);
     for (auto* b : mapButtons)
     {
-        b->setBounds (m.removeFromTop (44));
+        b->setBounds (m.removeFromTop (56));
         m.removeFromTop (6);
     }
 }
@@ -642,7 +643,7 @@ void MidiPanel::paint (Graphics& g)
 
     info.removeFromTop (8);
     g.setColour (Theme::dim);
-    g.setFont (Theme::font (14.0f));
+    g.setFont (Theme::font (15.0f));
     g.drawFittedText (String ("Blackstar Live Logic: set the rear switch to CUSTOM and the switches to MOMENTARY in the Live Logic "
                               "editor. Switch 1 on the pedal should light switch 1 here - if not, tap LEARN SWITCHES and press "
                               "the pedal's switches 1 to 6. A hold of switch 5 opens the tuner, a hold of switch 6 changes the mode. "
@@ -715,7 +716,7 @@ AudioPanel::AudioPanel (AudioDeviceManager& dm, ChainEngine& e)
 
     for (auto* b : { &shareButton, &gaplessButton, &spillButton, &arrangeButton })
     {
-        b->setFontSize (14.0f);
+        b->setFontSize (16.0f);
         addAndMakeVisible (*b);
     }
     arrangeButton.setToggleState (engine.isAutoArrange(), dontSendNotification);
@@ -762,7 +763,7 @@ void AudioPanel::resized()
     selector.setBounds (r.removeFromLeft (jmin (600, getWidth() / 2)));
     r.removeFromLeft (24);
     r.removeFromTop (28);
-    inputMode.setBounds (r.removeFromTop (48).removeFromLeft (420));
+    inputMode.setBounds (r.removeFromTop (56).removeFromLeft (420));
     r.removeFromTop (10);
     auto row = r.removeFromTop (64);
     inGain->setBounds (row.removeFromLeft (220));
@@ -776,12 +777,12 @@ void AudioPanel::resized()
     refPitch->setBounds (row.removeFromLeft (220));
     sparesKnob->setBounds (row.removeFromLeft (260));
     r.removeFromTop (10);
-    row = r.removeFromTop (40);
+    row = r.removeFromTop (56);
     shareButton.setBounds (row.removeFromLeft (230));
     row.removeFromLeft (12);
     gaplessButton.setBounds (row.removeFromLeft (300));
     r.removeFromTop (8);
-    row = r.removeFromTop (40);
+    row = r.removeFromTop (56);
     arrangeButton.setBounds (row.removeFromLeft (230));
     row.removeFromLeft (12);
     spillButton.setBounds (row.removeFromLeft (300));

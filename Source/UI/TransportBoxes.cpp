@@ -1,4 +1,5 @@
 #include "UI/TransportBoxes.h"
+#include "UI/Overlay.h"
 #include "Audio/Looper.h"
 #include "Audio/Metronome.h"
 #include "Audio/Recorder.h"
@@ -329,8 +330,7 @@ LooperBox::LooperBox()
     loadButton.onClick = [this]
     {
         auto show = onShowLibrary;
-        if (auto* box = findParentComponentOfClass<CallOutBox>())
-            box->dismiss();
+        AppOverlay::dismiss (this);
         if (show)
             MessageManager::callAsync (show);
     };

@@ -1,4 +1,6 @@
 #include "UI/MainComponent.h"
+#include "UI/Overlay.h"
+#include "UI/MainMenuPanel.h"
 #include "UI/TouchMenu.h"
 #include "UI/SetlistBox.h"
 #include "Audio/OutputEq.h"
@@ -108,7 +110,6 @@ MainComponent::MainComponent (bool isPlugin)
     view->getCompareState = [this] { return compareState(); };
     view->onCompare = [this] { toggleCompare(); };
     view->onImportPluginPreset = [this] (const PluginPresets::Entry& e, const String& plugin) { importPluginPreset (e, plugin); };
-    view->onFullscreen = [this] { toggleFullscreen(); };
     view->onOpenPluginWindow = [this] (SlotProcessor* s) { togglePluginWindow (s); };
 
     engine.onSlotAboutToBeRemoved = [this] (SlotProcessor* s)
@@ -456,21 +457,18 @@ void MainComponent::editTags (int index)
     }
 
     const auto used = library.allTags();
-    auto* w = new AlertWindow ("Tags of " + library.nameOf (index),
-                               "Separate tags with commas, e.g. lead, clean, high gain"
-                                   + (used.isEmpty() ? String() : "\nUsed so far: " + used.joinIntoString (", ")),
-                               MessageBoxIconType::NoIcon);
-    w->addTextEditor ("tags", library.tagsOf (index).joinIntoString (", "));
-    w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
-    w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
-    w->enterModalState (true, ModalCallbackFunction::create ([safe = SafePointer<MainComponent> (this), w, index] (int ok)
+    AppOverlay::askText (*view, "Tags of " + library.nameOf (index),
+                         "Separate tags with commas, e.g. lead, clean, high gain"
+                             + (used.isEmpty() ? String() : "  -  used so far: " + used.joinIntoString (", ")),
+                         library.tagsOf (index).joinIntoString (", "),
+                         [safe = SafePointer<MainComponent> (this), index] (const String& text)
     {
-        if (safe == nullptr || ok != 1)
+        if (safe == nullptr)
             return;
-        if (! safe->library.setTags (index, PresetLibrary::parseTags (w->getTextEditorContents ("tags"))))
+        if (! safe->library.setTags (index, PresetLibrary::parseTags (text)))
             safe->view->showMessage ("The tags could not be saved.", 4000);
         safe->view->refreshPresets();
-    }), true);
+    }, 120, true);
 }
 
 void MainComponent::rememberCurrent()
@@ -730,23 +728,15 @@ void MainComponent::importPluginPreset (const PluginPresets::Entry& entry, const
 
 void MainComponent::renamePreset()
 {
-    auto* w = new AlertWindow ("Rename preset", PresetLibrary::locationText (currentPreset), MessageBoxIconType::NoIcon);
-    w->addTextEditor ("name", currentName);
-    w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
-    w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
-    w->enterModalState (true, ModalCallbackFunction::create ([safe = SafePointer<MainComponent> (this), w] (int ok)
+    AppOverlay::askText (*view, "Rename preset", PresetLibrary::locationText (currentPreset), currentName,
+                         [safe = SafePointer<MainComponent> (this)] (const String& n)
     {
-        if (safe == nullptr || ok != 1)
+        if (safe == nullptr || n.isEmpty())
             return;
-
-        const auto n = w->getTextEditorContents ("name").trim();
-        if (n.isNotEmpty())
-        {
-            safe->currentName = n;
-            safe->engine.markDirty();
-            safe->updateHeader();
-        }
-    }), true);
+        safe->currentName = n;
+        safe->engine.markDirty();
+        safe->updateHeader();
+    }, 60);
 }
 
 void MainComponent::newPreset()
@@ -830,50 +820,74 @@ void MainComponent::showSetlists()
         setlists.setPosition (song);
         loadPreset (slot);
     };
-    CallOutBox::launchAsynchronously (std::move (box), view->getScreenBounds().withSizeKeepingCentre (10, 10), nullptr);
+    AppOverlay::show (*view, std::move (box), "SETLISTS");
 }
 
 void MainComponent::showMenu()
 {
+    using Item = MainMenuPanel::Item;
     const bool autoSave = (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true);
+    auto row = [] (int id, const String& t, const String& hint = {}, bool enabled = true)
+    {
+        Item i; i.id = id; i.text = t; i.hint = hint; i.enabled = enabled; return i;
+    };
+    auto sw = [] (int id, const String& t, std::function<bool()> on)
+    {
+        Item i; i.id = id; i.text = t; i.isOn = std::move (on); return i;
+    };
+    auto tile = [] (int id, const String& t)
+    {
+        Item i; i.id = id; i.text = t; i.half = true; return i;
+    };
+    auto caption = [] (const String& t)
+    {
+        Item i; i.text = t; i.isHeader = true; return i;
+    };
 
-    PopupMenu m;
-    m.addSectionHeader (PresetLibrary::locationText (currentPreset) + "  " + currentName);
-    m.addItem (1, "Save preset  (Ctrl+S)", true);
-    m.addItem (2, "Rename preset ...");
-    m.addItem (3, "Save to another slot ...  (PRESETS)");
-    m.addItem (4, "New empty preset");
-    m.addItem (5, "Revert to saved", library.exists (currentPreset) && engine.isDirty());
-    m.addItem (20, abStored != nullptr ? String (abOnSaved ? "A/B: back to your edits (A)" : "A/B: the saved preset (B)")
-                                       : String ("A/B: compare edits with the saved preset"), compareState() > 0);
-    m.addSeparator();
-    m.addItem (14, "Build from a plugin preset ...");
-    m.addItem (6, "Import .nchain file ...");
-    m.addItem (7, "Export .nchain file ...");
-    m.addSeparator();
-    m.addItem (8, "Remove INPUT 2 path", engine.isPathEnabled (1));
-    m.addItem (9, "Tuner  (T)");
-    m.addItem (19, "Stage view  (S)");
-    m.addItem (10, String (Metronome::get().isRunning() ? "Stop" : "Start") + " metronome  ("
-                   + String (Tempo::get().getBpm(), Tempo::get().getBpm() == std::round (Tempo::get().getBpm()) ? 0 : 1) + " BPM)");
-    m.addItem (15, "Metronome settings ...");
-    m.addItem (16, "Looper and recording ...");
-    m.addItem (21, "Jam to a saved loop ...");
-    m.addItem (22, "Setlists ...");
-    m.addItem (23, "Cabs off - playing through a real cab (all presets)", true, engine.areCabsOff());
-    m.addItem (24, "Touch controls always on  (Ctrl+T)", true, touchForced);
-    m.addItem (11, "Save edits when switching presets", true, autoSave);
-    m.addItem (18, "Keep one of each plugin loaded (faster presets, more memory)", true,
-               (bool) AppSettings::get().getValue ("keepOneOfEach", true));
+    const auto bpm = Tempo::get().getBpm();
+    const String bpmText = String (bpm, bpm == std::round (bpm) ? 0 : 1) + " BPM";
+
+    MainMenuPanel::Column preset, play, setup;
+    preset.header = "THIS PRESET  -  " + PresetLibrary::locationText (currentPreset);
+    preset.items = {
+        row (1, "Save preset", "CTRL+S"),
+        row (2, "Rename preset"),
+        row (3, "Save to another slot"),
+        row (4, "New empty preset"),
+        row (5, "Revert to saved", {}, library.exists (currentPreset) && engine.isDirty()),
+        row (20, abStored != nullptr ? String (abOnSaved ? "A/B: back to your edits" : "A/B: the saved preset") : String ("A/B compare"), {}, compareState() > 0),
+        row (14, "Build from a plugin preset"),
+        row (6, "Import .nchain"),
+        row (7, "Export .nchain") };
+
+    play.header = "PLAY AND TOOLS";
+    play.items = {
+        row (9, "Tuner", "T"),
+        row (19, "Stage view", "S"),
+        row (10, String (Metronome::get().isRunning() ? "Stop" : "Start") + " metronome", bpmText),
+        row (15, "Metronome settings"),
+        row (16, "Looper and recording"),
+        row (21, "Jam to a saved loop"),
+        row (22, "Setlists"),
+        row (25, "Gate & Transpose"),
+        row (8, "Remove INPUT 2 path", {}, engine.isPathEnabled (1)) };
+
+    setup.header = "SETUP";
+    setup.items = { tile (26, "PRESETS"), tile (27, "PLUGINS"), tile (28, "MIDI"), tile (29, "AUDIO"),
+                    caption ("OPTIONS"),
+                    sw (23, "Cabs off (real cab)", [this] { return engine.areCabsOff(); }),
+                    sw (24, "Touch controls always on", [this] { return touchForced; }),
+                    sw (11, "Save edits when switching", [] { return (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true); }),
+                    sw (18, "Keep one of each plugin", [] { return (bool) AppSettings::get().getValue ("keepOneOfEach", true); }) };
     if (! pluginMode)
-        m.addItem (17, "Run plugins in separate processes (crash-safe, restart)", true,
-                   (bool) AppSettings::get().getValue ("outOfProcess", false));
-    m.addSeparator();
-    m.addItem (12, "Full screen  (F11)");
-    m.addItem (13, "Crash reports and logs folder");
+        setup.items.push_back (sw (17, "Plugins in separate processes", [] { return (bool) AppSettings::get().getValue ("outOfProcess", false); }));
+    setup.items.push_back (row (13, "Crash reports and logs"));
+   #if ! JUCE_LINUX
+    setup.items.push_back (row (12, "Full screen", "F11"));
+   #endif
+    juce::ignoreUnused (autoSave);
 
-    TouchMenu::showAtMouse (m, view.get(),
-                     [safe = SafePointer<MainComponent> (this), autoSave] (int r)
+    auto handle = [safe = SafePointer<MainComponent> (this)] (int r)
     {
         if (safe == nullptr)
             return;
@@ -882,7 +896,7 @@ void MainComponent::showMenu()
         {
             case 1:  safe->savePreset(); break;
             case 2:  safe->renamePreset(); break;
-            case 3:  safe->view->toggleDrawer (0); break;
+            case 3:  safe->view->toggleDrawer (AppView::presetsDrawer); break;
             case 4:  safe->newPreset(); break;
             case 5:  safe->abStored.reset(); safe->abOnSaved = false; safe->engine.clearDirty(); safe->loadPreset (safe->currentPreset); break;
             case 6:  safe->importChain(); break;
@@ -892,7 +906,7 @@ void MainComponent::showMenu()
             case 19: safe->view->toggleStageView(); break;
             case 20: safe->toggleCompare(); break;
             case 10: Metronome::get().toggle(); break;
-            case 11: AppSettings::get().setValue ("autoSaveOnSwitch", ! autoSave); break;
+            case 11: AppSettings::get().setValue ("autoSaveOnSwitch", ! (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true)); break;
             case 12: safe->toggleFullscreen(); break;
             case 13: safe->openCrashFolder(); break;
             case 14: safe->view->showPluginPresets(); break;
@@ -900,6 +914,11 @@ void MainComponent::showMenu()
             case 16: safe->view->openLooper(); break;
             case 21: safe->view->showLoops(); break;
             case 22: safe->showSetlists(); break;
+            case 25: safe->view->toggleDrawer (AppView::gateDrawer); break;
+            case 26: safe->view->toggleDrawer (AppView::presetsDrawer); break;
+            case 27: safe->view->toggleDrawer (AppView::pluginsDrawer); break;
+            case 28: safe->view->toggleDrawer (AppView::midiDrawer); break;
+            case 29: safe->view->toggleDrawer (AppView::audioDrawer); break;
             case 23:
             {
                 const bool off = ! safe->engine.areCabsOff();
@@ -925,7 +944,10 @@ void MainComponent::showMenu()
             }
             default: break;
         }
-    });
+    };
+
+    // switches flip in place; everything else closes the menu first
+    view->showMenuPanel ({ preset, play, setup }, handle, handle);
 }
 
 //==============================================================================
@@ -1092,6 +1114,10 @@ void MainComponent::toggleFullscreen()
 {
     if (pluginMode)
         return;   // the DAW owns the plugin window
+
+#if JUCE_LINUX
+    return;       // Linux (Steam Deck): always full screen
+#endif
 
     auto& desktop = Desktop::getInstance();
 

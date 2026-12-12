@@ -1,4 +1,5 @@
 #include "UI/ExpressionBox.h"
+#include "UI/Overlay.h"
 
 ExpressionBox::ExpressionBox (ChainEngine& e, int mapIndex)
     : engine (e), index (mapIndex),
@@ -85,8 +86,7 @@ void ExpressionBox::apply (const std::function<void (ChainEngine::ExprMap&)>& ch
 void ExpressionBox::close()
 {
     stopTimer();
-    if (auto* box = findParentComponentOfClass<CallOutBox>())
-        box->dismiss();
+    AppOverlay::dismiss (this);
 }
 
 void ExpressionBox::timerCallback()

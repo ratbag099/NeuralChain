@@ -1,4 +1,4 @@
-# NeuralChain (v0.13.0)
+# NeuralChain (v0.14.0)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
@@ -6,6 +6,16 @@ blocks (which also run natively on Linux / Steam Deck). Quad Cortex-style grid w
 and presets on six footswitches (made for the Blackstar Live Logic), a tuner, metronome, looper and recorder,
 TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+
+## New in 0.14 - Steam Deck UI
+
+- **Linux is always full screen at the display size** (no fullscreen button; Windows keeps F11): no more stretching / blur in Game Mode.
+- **Header**: same big preset name; CLICK, MUTE, master level and CPU on the right. Gate / Transpose are in a drawer (menu).
+- **Main menu** is a 3-column in-app panel with switches for the options; Presets / Plugins / MIDI / Audio live there.
+- **Grid**: larger block tiles with the LED on the corner, footswitch-number badge next to 1X; the parallel lane is one "+ PARALLEL LANE" bar until used.
+- **Footer**: mode tabs are thin colour strips that grow / shrink; a big mode name fades across the screen on every mode change; taller footswitch cards.
+- **All pop-ups are inside the app** (rename, tags, setlists, mix, EQ, master ...). Text entry uses the Steam Deck's own keyboard (STEAM + X).
+- Bigger text and 56 px controls in the drawers.
 
 ## New in 0.13
 
