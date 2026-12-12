@@ -19,10 +19,10 @@
 
     Footswitch layout (tap / hold):
                1        2        3        4        5                  6
-      SCENES   A        B        C        D        E   hold: TUNER    MODE (next)
-      STOMPS   stomp 1  stomp 2  stomp 3  stomp 4  stomp 5 hold: TUNER MODE (next)
+      SCENES   A        B        C        D        E   hold: TUNER    F        hold: MODE
+      STOMPS   stomp 1  stomp 2  stomp 3  stomp 4  stomp 5 hold: TUNER stomp 6  hold: MODE
       PRESETS  A        B        C        D        BANK - hold: TUNER BANK +  hold: MODE
-      LOOPER   REC/PLAY/DUB  STOP (hold: CLEAR)  UNDO (hold: REDO)  SAVE LOOP  RECORD (hold: TUNER)  MODE
+      LOOPER   REC/PLAY/DUB  STOP (hold: CLEAR)  UNDO (hold: REDO)  SAVE LOOP  RECORD (hold: TUNER)  MUTE (hold: MODE)
       SETLIST  preset 1 preset 2 preset 3 preset 4 PREV SONG hold: TUNER  NEXT SONG  hold: MODE
                (the presets of the current song of the active setlist; prev / next load that song's first preset)
     On the controller, holding switch 4 starts / stops the metronome in every mode.

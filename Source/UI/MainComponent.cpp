@@ -87,6 +87,7 @@ MainComponent::MainComponent (bool isPlugin)
 
     // --- view
     view = std::make_unique<AppView> (engine, catalog, scanner, knownList, deviceManager, *foot, library);
+    Timer::callAfterDelay (3000, [safe = SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->adviseBufferSize(); });
     addAndMakeVisible (*view);
 
     view->onMenu = [this] { showMenu(); };
@@ -304,6 +305,7 @@ void MainComponent::changeListenerCallback (ChangeBroadcaster* source)
         if (auto* dev = deviceManager.getCurrentAudioDevice())
             Logger::writeToLog ("Audio device changed: " + dev->getName() + " (" + dev->getTypeName() + "), "
                                 + String (dev->getCurrentSampleRate()) + " Hz, buffer " + String (dev->getCurrentBufferSizeSamples()));
+        adviseBufferSize();
     }
 }
 
@@ -558,6 +560,18 @@ void MainComponent::prepareNeighbours (int index)
         if (chains.size() >= most)
             break;
     }
+
+    // the presets you went back and forth between lately, too (their blocks may need instances the neighbours
+    // do not - a second instance of one plugin, for example)
+    for (auto i : recentPresets)
+        if (seen.insert (i).second && library.exists (i))
+            if (auto xml = parseXML (library.fileFor (i)))
+                chains.push_back (std::move (xml));
+
+    recentPresets.erase (std::remove (recentPresets.begin(), recentPresets.end(), index), recentPresets.end());
+    recentPresets.insert (recentPresets.begin(), index);
+    if (recentPresets.size() > 4)
+        recentPresets.resize (4);
 
     engine.prepareInstancesFor (chains);
 }
@@ -1104,3 +1118,21 @@ void MainComponent::updateWarmPlugins()
     });
 }
 
+
+void MainComponent::adviseBufferSize()
+{
+    // a tiny buffer is the most common cause of dropouts (a session at 8 samples logged 129,000 of them)
+    auto* dev = deviceManager.getCurrentAudioDevice();
+    if (dev == nullptr || view == nullptr)
+        return;
+
+    const int size = dev->getCurrentBufferSizeSamples();
+    if (size >= 64 || size == lastAdvisedBuffer)
+        return;
+
+    lastAdvisedBuffer = size;
+    const double ms = 1000.0 * size / jmax (1.0, dev->getCurrentSampleRate());
+    view->showMessage ("Audio buffer " + String (size) + " samples (" + String (ms, 2) + " ms) - below 64, amp plugins "
+                       "drop out. 128 or 256 is safer (AUDIO > audio device).", 12000);
+    Logger::writeToLog ("Buffer advisor: " + String (size) + " samples is below 64");
+}

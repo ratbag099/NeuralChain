@@ -533,6 +533,7 @@ void FootController::tap (int sw)
                 case 2:  if (looper.canUndo()) looper.undo(); else if (looper.canRedo()) looper.redo(); break;
                 case 3:  if (onSaveLoop) onSaveLoop(); break;
                 case 4:  if (onToggleRecording) onToggleRecording(); break;
+                case 5:  looper.toggleMute(); break;
                 default: nextMode(); break;
             }
             break;
@@ -621,8 +622,8 @@ String FootController::modeName (Mode m)
 
 Colour FootController::sceneColour (int scene)
 {
-    static const uint32 colours[] = { 0xff5fd0e6, 0xffe9c46a, 0xffff4d42, 0xffa77be8, 0xff45c27a };
-    return Colour (colours[(size_t) jlimit (0, 4, scene)]);
+    static const uint32 colours[] = { 0xff5fd0e6, 0xffe9c46a, 0xffff4d42, 0xffa77be8, 0xff45c27a, 0xfff4a261 };
+    return Colour (colours[(size_t) jlimit (0, 5, scene)]);
 }
 
 FootController::SwitchInfo FootController::describe (int sw) const
@@ -749,6 +750,14 @@ FootController::SwitchInfo FootController::describe (int sw) const
                     break;
                 }
 
+                case 5:
+                    info.label = looper.isMuted() ? "UNMUTE" : "MUTE";
+                    info.sub = looper.isMuted() ? "loop muted" : "the loop, in time";
+                    info.colour = Colour (0xffa77be8);
+                    info.lit = looper.isMuted();
+                    info.enabled = looper.hasLoop();
+                    break;
+
                 default:
                     break;
             }
@@ -807,16 +816,9 @@ FootController::SwitchInfo FootController::describe (int sw) const
         }
     }
 
-    if (sw == 5 && mode != Mode::presets && mode != Mode::setlist)
-    {
-        info.label = "MODE";
-        info.sub = "next: " + next;
-        info.colour = Colour (0xffe6e8ec);
-    }
-
     if (sw == 3 && hasLiveLogic()) info.hold = "HOLD: CLICK";
     if (sw == 4) info.hold = "HOLD: TUNER";
-    if (sw == 5) info.hold = mode == Mode::presets || mode == Mode::setlist ? "HOLD: MODE" : "TAP / HOLD";
+    if (sw == 5) info.hold = "HOLD: " + next;   // every mode: hold switch 6 = next mode
 
     return info;
 }

@@ -162,7 +162,27 @@ namespace
             dimExempt = true;
             setAlpha (1.0f);
             variants = slot->getVariants();
-            const auto all = slot->getControls();
+            auto all = slot->getControls();
+
+            // the plugin's doubler (kept on the amp block): its own switch and spread under the amp's name
+            for (auto it = all.begin(); it != all.end();)
+            {
+                if (it->childTag == ModuleControls::globalTag && it->attr.startsWith ("doubler"))
+                {
+                    auto cfg = smallKnob (Theme::warn, 12.0f);
+                    auto knob = makeControlKnob (engine, slot, *it, cfg);
+                    (it->isToggle ? doublerSwitch : doublerSpread).reset (knob.release());
+                    it = all.erase (it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+            for (auto* k : { doublerSwitch.get(), doublerSpread.get() })
+                if (k != nullptr)
+                    addAndMakeVisible (*k);
+
             for (auto& c : ModuleControls::forFace (all, ModuleRole::amp, 7, 0))
                 addAndMakeVisible (knobs.add (makeControlKnob (engine, slot, c, smallKnob (Theme::warn, 13.0f)).release()));
             selectedVariant = slot->getSelectedVariant();
@@ -175,6 +195,15 @@ namespace
             const int w = knobs.size() > 0 ? r.getWidth() / jmax (knobs.size(), 5) : 0;
             for (auto* k : knobs)
                 k->setBounds (r.removeFromLeft (w).withSizeKeepingCentre (jmin (w, 70), r.getHeight()));
+
+            // doubler: bottom of the left column, under the name
+            auto d = getLocalBounds().reduced (16, 14).removeFromLeft (132);
+            d.removeFromTop (52 + 8 + 28 + 20 + 6);
+            d = d.removeFromBottom (jmin (d.getHeight(), 78));
+            if (doublerSwitch != nullptr)
+                doublerSwitch->setBounds (d.removeFromLeft (doublerSpread != nullptr ? d.getWidth() / 2 : d.getWidth()));
+            if (doublerSpread != nullptr)
+                doublerSpread->setBounds (d);
         }
 
         void paint (Graphics& g) override
@@ -273,6 +302,7 @@ namespace
 
         StringArray variants;
         int selectedVariant = 0;
+        std::unique_ptr<KnobComponent> doublerSwitch, doublerSpread;   // the plugin's doubler (on the amp block)
     };
 
     class CabGear final : public GearFace

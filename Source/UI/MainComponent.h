@@ -86,6 +86,9 @@ private:
     Setlists setlists;
     std::map<String, uint32> lastAutoRestart;   // plugin name -> when its crashed helper was last restarted (ms)
     void showSetlists();
+    void adviseBufferSize();          // warns once when the audio buffer is below 64 samples
+    int lastAdvisedBuffer = 0;
+    std::vector<int> recentPresets;   // last presets played, newest first (prepared in the background too)
     std::unique_ptr<FootController> foot;
     std::map<SlotProcessor*, std::unique_ptr<PluginWindow>> windows;
 

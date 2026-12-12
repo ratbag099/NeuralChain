@@ -5,11 +5,11 @@
     the whole UI is scaled uniformly. */
 namespace Theme
 {
-    inline const Colour bg        { 0xff07080a };   // window
+    inline const Colour bg        { 0xff000000 };   // window: true black (OLED pixels off)
     inline const Colour panel     { 0xff0c0d11 };   // header, footer, drawers
     inline const Colour card      { 0xff14161c };   // blocks, gear
     inline const Colour control   { 0xff121419 };   // buttons, pills
-    inline const Colour sunken    { 0xff0b0c10 };   // empty cells
+    inline const Colour sunken    { 0xff000000 };   // empty cells, list wells (true black; outlined)
     inline const Colour outline   { 0xff262932 };
     inline const Colour outline2  { 0xff2a2d36 };
     inline const Colour divider   { 0xff1d1f26 };

@@ -511,6 +511,7 @@ void Looper::handle (int command, int lateSamples)
             break;
 
         case cmdClear:
+            muted = false;
             state = (int) State::empty;
             loopLength = playPos = recPos = bars = 0;
             resetLayers();
@@ -715,6 +716,7 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible, double ppqStart)
         const int len = loopLength.load (std::memory_order_relaxed);
         const bool running = s == State::playing || s == State::overdubbing;
         playGain += ((running ? 1.0f : 0.0f) - playGain) * gainCoef;
+        muteGain += ((muted.load (std::memory_order_relaxed) ? 0.0f : 1.0f) - muteGain) * gainCoef;
 
         if (len <= 0)
             continue;
@@ -758,9 +760,9 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible, double ppqStart)
 
         if (audible)
         {
-            outL[i] += pl * level * playGain;
+            outL[i] += pl * level * playGain * muteGain;
             if (outR != nullptr)
-                outR[i] += pr * level * playGain;
+                outR[i] += pr * level * playGain * muteGain;
         }
 
         if (++pos >= len)

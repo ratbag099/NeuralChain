@@ -34,7 +34,7 @@ class ChainEngine : public ChangeBroadcaster,
                     private ChangeListener
 {
 public:
-    static constexpr int numCols = 8, numPaths = 2, numRows = 2, numScenes = 5, numStomps = 5;
+    static constexpr int numCols = 8, numPaths = 2, numRows = 2, numScenes = 6, numStomps = 6;   // switch 6 = scene F / stomp 6 (its hold changes mode)
 
     ChainEngine (AudioPluginFormatManager& fm, AudioDeviceManager& dm);
     ~ChainEngine() override;

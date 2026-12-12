@@ -12,15 +12,6 @@ namespace
         if (key == "eq")  return "EQ";
         return ModuleTypes::effectTypeTitle (key);
     }
-
-    int categoryOrder (const String& key)
-    {
-        static const StringArray order { "amp", "cab", "eq", "drive", "boost", "distortion", "fuzz", "compressor", "wah",
-                                         "octaver", "pitch", "chorus", "flanger", "phaser", "tremolo", "delay", "reverb",
-                                         "volume", "utility" };
-        const int i = order.indexOf (key);
-        return i >= 0 ? i : 100;
-    }
 }
 
 //==============================================================================
@@ -190,11 +181,8 @@ void BlockPicker::show (CellPos c, SlotProcessor* cur)
     categories.clear();
     for (auto& [k, v] : cats)
         categories.push_back (v);
-    std::sort (categories.begin(), categories.end(), [] (auto& a, auto& b)
-    {
-        const int oa = categoryOrder (a.key), ob = categoryOrder (b.key);
-        return oa != ob ? oa < ob : a.title < b.title;
-    });
+    // A to Z by name, like the blocks inside each category (none pinned first)
+    std::sort (categories.begin(), categories.end(), [] (auto& a, auto& b) { return a.title.compareNatural (b.title) < 0; });
 
     categoryButtons.clear();
     for (auto& cat : categories)

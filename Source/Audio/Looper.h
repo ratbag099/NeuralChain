@@ -45,6 +45,9 @@ public:
     void clear()                             { post (cmdClear); }
     void undo()                              { post (cmdUndo); }
     void redo()                              { post (cmdRedo); }
+    /** Mute: the loop keeps running in time but is not heard (fades over 5 ms). CLEAR unmutes. */
+    void toggleMute()                        { muted = ! muted.load(); }
+    bool isMuted() const noexcept            { return muted.load(); }
 
     State getState() const noexcept          { return (State) state.load(); }
     bool canUndo() const noexcept            { return undoable.load() > 0; }
@@ -170,6 +173,8 @@ private:
     std::atomic<bool> lockToTempo { false }, syncToClick { false }, countInRequested { false };
     std::atomic<int> waiting { 0 }, beatsToStart { 0 };
     std::atomic<int> joinMs { 10 }, endTrimMs { 0 };
+    std::atomic<bool> muted { false };
+    float muteGain = 1.0f;       // audio thread: follows muted
 
     // audio thread
     std::array<LayerUse, numLayers> use {};
