@@ -54,6 +54,9 @@ public:
     /** Preset 'index' of the song (-1 when there is none). */
     int getPreset (int song, int index) const;
 
+    /** A preset moved to another slot (replacing any there): every song follows it. */
+    void presetMoved (int from, int to);
+
     /** The song being played (position in the active setlist), -1 when none. */
     int getPosition() const noexcept                  { return position; }
     void setPosition (int pos);

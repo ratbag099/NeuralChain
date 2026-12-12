@@ -82,12 +82,18 @@ MainComponent::MainComponent (bool isPlugin)
     Looper::get().setLockedToTempo ((bool) AppSettings::get().getValue ("loopLock", false));
     Looper::get().setSyncedToClick ((bool) AppSettings::get().getValue ("loopSync", false));
     Looper::get().setMaxSeconds ((double) AppSettings::get().getValue ("loopMaxSeconds", Looper::defaultMaxSeconds));
+    engine.setCabsOff ((bool) AppSettings::get().getValue ("cabsOff", false));
     Looper::get().setJoinMs ((int) AppSettings::get().getValue ("loopJoinMs", 10));
     Looper::get().setEndTrimMs ((int) AppSettings::get().getValue ("loopEndTrimMs", 0));
 
     // --- view
     view = std::make_unique<AppView> (engine, catalog, scanner, knownList, deviceManager, *foot, library);
     Timer::callAfterDelay (3000, [safe = SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->adviseBufferSize(); });
+
+    // touch controls always on: from the menu (remembered) or --touch at launch (a Steam Deck launch option)
+    if (! pluginMode)
+        setTouchForced ((bool) AppSettings::get().getValue ("touchForced", false)
+                         || JUCEApplicationBase::getCommandLineParameters().contains ("--touch"), false);
     addAndMakeVisible (*view);
 
     view->onMenu = [this] { showMenu(); };
@@ -97,6 +103,7 @@ MainComponent::MainComponent (bool isPlugin)
     view->onShowSetlists = [this] { showSetlists(); };
     view->onSavePresetAt = [this] (int i) { savePresetAt (i); };
     view->onDeletePreset = [this] (int i) { deletePreset (i); };
+    view->onMovePreset = [this] (int from, int to) { movePreset (from, to); };
     view->onEditPresetTags = [this] (int i) { editTags (i); };
     view->getCompareState = [this] { return compareState(); };
     view->onCompare = [this] { toggleCompare(); };
@@ -269,6 +276,7 @@ bool MainComponent::keyPressed (const KeyPress& key)
         return true;
     }
     if (! cmd && c >= '1' && c <= '6')                    { foot->switchDown (c - '1', false); foot->switchUp (c - '1', false); return true; }
+    if (cmd && key.getKeyCode() == 'T')                   { setTouchForced (! touchForced); return true; }   // Steam Input: a button sends Ctrl+T
     if (! cmd && (c == 't' || c == 'T'))                  { view->toggleTuner(); return true; }
     if (! cmd && (c == 's' || c == 'S'))                  { view->toggleStageView(); return true; }
     if (key == KeyPress::leftKey)                         { stepPreset (-1); return true; }
@@ -852,6 +860,8 @@ void MainComponent::showMenu()
     m.addItem (16, "Looper and recording ...");
     m.addItem (21, "Jam to a saved loop ...");
     m.addItem (22, "Setlists ...");
+    m.addItem (23, "Cabs off - playing through a real cab (all presets)", true, engine.areCabsOff());
+    m.addItem (24, "Touch controls always on  (Ctrl+T)", true, touchForced);
     m.addItem (11, "Save edits when switching presets", true, autoSave);
     m.addItem (18, "Keep one of each plugin loaded (faster presets, more memory)", true,
                (bool) AppSettings::get().getValue ("keepOneOfEach", true));
@@ -890,6 +900,16 @@ void MainComponent::showMenu()
             case 16: safe->view->openLooper(); break;
             case 21: safe->view->showLoops(); break;
             case 22: safe->showSetlists(); break;
+            case 23:
+            {
+                const bool off = ! safe->engine.areCabsOff();
+                safe->engine.setCabsOff (off);
+                AppSettings::get().setValue ("cabsOff", off);
+                safe->view->showMessage (off ? "Cabs off: every cab block is off, in every preset (presets are not changed)."
+                                             : "Cabs back on, as each preset has them.", 6000);
+                break;
+            }
+            case 24: safe->setTouchForced (! safe->touchForced); break;
             case 18:
                 AppSettings::get().setValue ("keepOneOfEach", ! (bool) AppSettings::get().getValue ("keepOneOfEach", true));
                 safe->updateWarmPlugins();
@@ -1135,4 +1155,50 @@ void MainComponent::adviseBufferSize()
     view->showMessage ("Audio buffer " + String (size) + " samples (" + String (ms, 2) + " ms) - below 64, amp plugins "
                        "drop out. 128 or 256 is safer (AUDIO > audio device).", 12000);
     Logger::writeToLog ("Buffer advisor: " + String (size) + " samples is below 64");
+}
+
+void MainComponent::setTouchForced (bool on, bool tell)
+{
+    // Steam Input turns touches into mouse events, which leaves a pointer on the screen. Touch controls on: no pointer
+    // over the app (taps, swipes and long presses work the same either way; GRID / GEAR stands in for the pinch).
+    touchForced = on;
+    setMouseCursor (on ? MouseCursor::NoCursor : MouseCursor::NormalCursor);
+    Desktop::getInstance().getMainMouseSource().forceMouseCursorUpdate();
+    if (tell)   // chosen in the app: remembered (--touch at launch is for that run only)
+        AppSettings::get().setValue ("touchForced", on);
+
+    if (tell && view != nullptr)
+        view->showMessage (on ? "Touch controls on: no mouse pointer (Ctrl+T or the menu to turn off)."
+                              : "Touch controls off: mouse pointer back.", 5000);
+}
+
+void MainComponent::movePreset (int from, int to)
+{
+    const bool replacesLoaded = to == currentPreset && library.exists (to);
+    const auto name = library.nameOf (from);
+
+    if (! library.move (from, to))
+    {
+        view->showMessage ("Could not move " + PresetLibrary::shortLocation (from) + " to " + PresetLibrary::shortLocation (to), 6000);
+        return;
+    }
+
+    Logger::writeToLog ("Preset " + PresetLibrary::shortLocation (from) + " moved to " + PresetLibrary::shortLocation (to));
+    setlists.presetMoved (from, to);
+
+    if (currentPreset == from)
+    {
+        currentPreset = to;   // the loaded preset moved with it
+        rememberCurrent();
+        updateHeader();
+    }
+    else if (replacesLoaded)
+    {
+        engine.clearDirty();   // the loaded preset was replaced: never save its edits over the one moved in
+        loadPreset (to);
+    }
+
+    view->refreshPresets();
+    foot->sendChangeMessage();
+    view->showMessage (name + " moved to " + PresetLibrary::locationText (to), 4000);
 }

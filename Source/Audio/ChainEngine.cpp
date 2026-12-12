@@ -569,6 +569,7 @@ void ChainEngine::structureChanged()
     regroup();
     rebuildConnections();
     applyGlobals();
+    applyCabsOff();
     sendChangeMessage();
 }
 
@@ -1568,6 +1569,7 @@ void ChainEngine::setEngaged (SlotProcessor* p, bool on)
         return;
 
     p->setEngaged (on, true);
+    applyCabsOff();   // a cab stays off while cabs are off (the scene still remembers it on)
 
     if (editScope == EditScope::thisScene)
         scenes[(size_t) currentScene].engaged[id] = on;
@@ -1633,6 +1635,7 @@ void ChainEngine::applyScene (int index, bool ringOut)
     }
 
     syncAllLinked();
+    applyCabsOff();
 }
 
 void ChainEngine::selectScene (int index)
@@ -2451,7 +2454,7 @@ void ChainEngine::rememberEngagedStates()
     for (auto& b : blocks)
         for (auto& s : scenes)
             if (s.engaged.find (b.id) == s.engaged.end())
-                s.engaged[b.id] = b.proc->isEngaged();
+                s.engaged[b.id] = b.proc->isEngaged() || (cabsOff && b.proc->getSpec().role == ModuleRole::cab);   // forced off: on
 }
 
 //==============================================================================
@@ -3160,4 +3163,45 @@ void ChainEngine::prepareNext()
 
         Timer::callAfterDelay (200, [weak] { if (auto* s = weak.get()) s->prepareNext(); });
     });
+}
+
+//==============================================================================
+// Cabs off (app-wide)
+
+void ChainEngine::applyCabsOff()
+{
+    if (! cabsOff)
+        return;
+
+    for (auto& b : blocks)
+        if (b.proc != nullptr && b.proc->getSpec().role == ModuleRole::cab && b.proc->isEngaged())
+            b.proc->setEngaged (false, false);
+}
+
+void ChainEngine::setCabsOff (bool off)
+{
+    if (off == cabsOff)
+        return;
+
+    cabsOff = off;
+
+    if (off)
+    {
+        applyCabsOff();
+    }
+    else
+    {
+        // back to what the current scene has (a cab the scene does not know is on)
+        const auto& engaged = scenes[(size_t) currentScene].engaged;
+        for (auto& b : blocks)
+            if (b.proc != nullptr && b.proc->getSpec().role == ModuleRole::cab)
+            {
+                const auto it = engaged.find (b.id);
+                const bool on = it == engaged.end() || it->second;
+                if (on != b.proc->isEngaged())
+                    b.proc->setEngaged (on, false);
+            }
+    }
+
+    sendChangeMessage();
 }

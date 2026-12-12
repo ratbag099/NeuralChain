@@ -29,6 +29,8 @@ public:
     String load (ChainEngine&, int index, String& nameOut);
     bool remove (int index);
     bool copy (int from, int to);
+    /** Moves a preset to another slot; a preset already there goes to the recycle bin first. */
+    bool move (int from, int to);
 
     /** Tags ("lead", "clean", "high gain" ...), kept in the preset file. */
     StringArray tagsOf (int index) const;

@@ -363,7 +363,8 @@ void TunerView::paint (Graphics& g)
 }
 
 //==============================================================================
-class PresetsPanel::Slot final : public Component
+class PresetsPanel::Slot final : public Component,
+                                private Timer
 {
 public:
     Slot (PresetsPanel& p, int i) : owner (p), index (i) {}
@@ -381,6 +382,15 @@ public:
         g.setColour (current ? Theme::accent : Theme::outline);
         g.drawRoundedRectangle (r.reduced (current ? 1.5f : 0.0f), 13.0f, current ? 3.0f : 1.0f);
 
+        // dragging a preset: the one picked up is dimmed, the slot it would go to is outlined
+        if (owner.dragFrom == index)
+            g.setOpacity (0.45f);
+        if (owner.dragTo == index && owner.dragFrom != index)
+        {
+            g.setColour (empty ? Theme::accent : Theme::danger);
+            g.drawRoundedRectangle (r.reduced (1.5f), 13.0f, 3.0f);
+        }
+
         auto inner = r.reduced (12.0f, 5.0f);
         const bool flat = owner.filtering();
         drawFittedLine (g, flat ? PresetLibrary::shortLocation (index) : PresetLibrary::slotLetter (index), inner.removeFromLeft (flat ? 42.0f : 22.0f),
@@ -397,8 +407,69 @@ public:
         }
     }
 
+    // hold a preset (TAP TO LOAD) for half a second, then drag it onto another slot to move it there
+    void mouseDown (const MouseEvent&) override
+    {
+        if (owner.action.getSelected() == 0 && owner.onMove && owner.getName && owner.getName (index).isNotEmpty())
+            startTimer (450);
+    }
+
+    void timerCallback() override
+    {
+        stopTimer();
+        if (! isMouseButtonDown())
+            return;
+
+        pickedUp = true;
+        setViewportIgnoreDragFlag (true);   // the drag moves the preset, not the list
+        owner.dragFrom = index;
+        owner.dragTo = -1;
+        owner.holder.repaint();
+        for (auto* s : owner.slots)
+            s->repaint();
+    }
+
+    void mouseDrag (const MouseEvent& e) override
+    {
+        if (! pickedUp)
+        {
+            if (e.getDistanceFromDragStart() > 10)
+                stopTimer();   // a swipe: the list scrolls
+            return;
+        }
+
+        // the slot under the finger (scrolling the list near its top / bottom edge)
+        const auto inView = e.getEventRelativeTo (&owner.view).getPosition();
+        owner.view.autoScroll (inView.x, inView.y, 40, 12);
+        const auto inHolder = e.getEventRelativeTo (&owner.holder).getPosition();
+        int target = -1;
+        if (auto* s = dynamic_cast<Slot*> (owner.holder.getComponentAt (inHolder)); s != nullptr && s->isVisible())
+            target = s->index;
+        if (target != owner.dragTo)
+        {
+            owner.dragTo = target;
+            for (auto* s : owner.slots)
+                s->repaint();
+        }
+    }
+
     void mouseUp (const MouseEvent& e) override
     {
+        stopTimer();
+
+        if (pickedUp)
+        {
+            pickedUp = false;
+            setViewportIgnoreDragFlag (false);
+            const int from = owner.dragFrom, to = owner.dragTo;
+            owner.dragFrom = owner.dragTo = -1;
+            for (auto* s : owner.slots)
+                s->repaint();
+            if (to >= 0 && to != from && owner.onMove)
+                owner.onMove (from, to);
+            return;
+        }
+
         if (! e.mouseWasClicked())
             return;
 
@@ -415,6 +486,7 @@ public:
 
     PresetsPanel& owner;
     const int index;
+    bool pickedUp = false;
 };
 
 PresetsPanel::PresetsPanel()

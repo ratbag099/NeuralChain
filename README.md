@@ -1,4 +1,4 @@
-# NeuralChain (v0.12.0)
+# NeuralChain (v0.13.0)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
@@ -6,6 +6,26 @@ blocks (which also run natively on Linux / Steam Deck). Quad Cortex-style grid w
 and presets on six footswitches (made for the Blackstar Live Logic), a tuner, metronome, looper and recorder,
 TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
+
+## New in 0.13
+
+- **Switch 6 in every mode**: scene F (SCENES), stomp 6 (STOMPS), MUTE / UNMUTE the loop (LOOPER - it keeps
+  running in time); hold it to change mode everywhere (the switch shows "HOLD: <next mode>"). Older presets load
+  with scene F empty, so it plays the preset as saved until you set it up.
+- **Cabs off** (menu: "Cabs off - playing through a real cab"): every cab block - plugin cab, IR Cab, anything with
+  the cab role - is off in every preset and scene. Presets are not changed; turning it off brings each preset's cabs
+  back. Remembered between launches.
+- **Move presets by dragging** (PRESETS, TAP TO LOAD): hold a preset for half a second, then drag it onto another
+  slot. If a preset is there, you are asked first (it goes to the recycle bin). The loaded preset, the footswitches
+  and setlist songs follow the move.
+- **Touch controls always on** (menu, Ctrl+T, or `--touch` at launch): hides the mouse pointer that Steam Input's
+  touch-to-mouse leaves on screen. On the Steam Deck, give an action-set button Ctrl+T to switch it. Taps, swipes
+  and long presses already work through Steam's touch-to-mouse; GRID / GEAR replaces the two-finger pinch.
+- **True black** window background and list wells (#000000) for OLED screens.
+- **Gear view**: the plugin's doubler (switch and spread) on the amp face.
+- **Add-block screen**: categories in A to Z order.
+- **Buffer advisor**: a message when the audio buffer is below 64 samples (the most common cause of dropouts).
+- **Faster changes back and forth**: the last four presets played are prepared in the background too.
 
 ## New in 0.12
 
@@ -256,7 +276,7 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
  GRID     IN 1  [comp][drive][amp][cab][eq][delay][reverb][ + ]  OUT 1
           LANE              [ + ] ...       [chorus][octaver]
  FOOTER   [SCENES | STOMPS | PRESETS]  TEMPO  MASTER       PRESETS PLUGINS MIDI AUDIO  [ ]
-          [ 1 ] [ 2 ] [ 3 ] [ 4 ] [ 5 hold: tuner ] [ 6 mode ]
+          [ 1 ] [ 2 ] [ 3 ] [ 4 ] [ 5 hold: tuner ] [ 6 hold: mode ]
 ```
 
 - **Grid**: tap a block to edit it, tap an empty slot to add one, long-press a block for its menu (on/off, swap,
@@ -278,14 +298,16 @@ Six footswitches, the same on screen and on the Live Logic (tap = press and rele
 
 | Mode | 1 | 2 | 3 | 4 | 5 | 6 |
 |------|---|---|---|---|---|---|
-| SCENES  | scene A | B | C | D | E (hold: tuner) | next mode |
-| STOMPS  | stomp 1 | 2 | 3 | 4 | 5 (hold: tuner) | next mode |
+| SCENES  | scene A | B | C | D | E (hold: tuner) | F (hold: next mode) |
+| STOMPS  | stomp 1 | 2 | 3 | 4 | 5 (hold: tuner) | 6 (hold: next mode) |
 | PRESETS | preset A | B | C | D | bank - (hold: tuner) | bank + (hold: next mode) |
+| LOOPER  | rec / play / dub | stop (hold: clear) | undo (hold: redo) | save loop | record output (hold: tuner) | mute loop (hold: next mode) |
+| SETLIST | song preset 1 | 2 | 3 | 4 | previous song (hold: tuner) | next song (hold: next mode) |
 
-- **Scenes** (A-E per preset) store which blocks are on, the amp channel, cab and - in KNOBS: THIS SCENE mode -
+- **Scenes** (A-F per preset) store which blocks are on, the amp channel, cab and - in KNOBS: THIS SCENE mode -
   every knob you turn. Switch to ALL SCENES in the block editor to change a knob everywhere at once. Long-press a
   scene switch on screen to rename it or copy it to another scene.
-- **Stomps**: each of switches 1-5 turns a block on/off. New pedals are assigned automatically; change it in the
+- **Stomps**: each of switches 1-6 turns a block on/off. New pedals are assigned automatically; change it in the
   block menu or by long-pressing a stomp switch on screen.
 - **Presets**: 32 banks of 4 (A-D), stored in `%APPDATA%\NeuralChain\presets`. PRESETS (footer) lists them; tap to
   load, or choose SAVE HERE / DELETE first. Edits are saved when you switch presets (menu: "Save edits when switching
@@ -310,7 +332,7 @@ Six footswitches, the same on screen and on the Live Logic (tap = press and rele
 6. Optional: the Live Logic's internal clock and tap switch set the tempo (MIDI drawer: MIDI CLOCK SETS TEMPO).
 
 Keys: 1-6 footswitches, T tuner, left / right previous / next preset, Ctrl+S save, Ctrl+N new, Ctrl+O import,
-F11 full screen, Esc close.
+F11 full screen, Esc close, Ctrl+T touch controls (no mouse pointer).
 
 ## How the splitting works
 

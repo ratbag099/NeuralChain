@@ -159,6 +159,12 @@ public:
     /** Amp / cab / EQ link: the cab and EQ blocks of the same plugin in the amp's row follow its channel. */
     bool isRigLinked() const noexcept                            { return rigLinked; }
     void setRigLinked (bool);
+
+    /** Cabs off (app-wide, for playing through a real cab): every cab block - plugin cab, IR Cab, any block with the
+        cab role - is switched off, in every preset and scene. Presets are not changed: their scenes keep the cab on, and
+        turning this off brings it back. Saved by the app. */
+    void setCabsOff (bool);
+    bool areCabsOff() const noexcept                             { return cabsOff; }
     /** The amp block whose channel this cab / EQ follows (nullptr if not linked). */
     SlotProcessor* linkedAmpOf (const SlotProcessor*) const;
     SlotProcessor* getLastAdded() const noexcept                 { return lastAdded; }
@@ -414,6 +420,8 @@ private:
     int maxSpares = 3;
     int preparedNeed = 0;                           // spares the prepared presets need together (see spareCap)
     bool rigLinked = true, rigGrouped = false, loadingPreset = false, dirtyAfterLoad = false;
+    bool cabsOff = false;
+    void applyCabsOff();   // switches every cab block off while cabsOff
     int loadDone = 0, loadTotal = 0, loadNew = 0, loadReused = 0, loadShared = 0;
     double loadStartMs = 0.0;
     String lastLoadReport;

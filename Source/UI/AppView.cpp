@@ -207,6 +207,21 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
     presetsPanel.onSaveHere = [this] (int i) { if (onSavePresetAt) onSavePresetAt (i); };
     presetsPanel.onDelete = [this] (int i) { if (onDeletePreset) onDeletePreset (i); };
     presetsPanel.onEditTags = [this] (int i) { if (onEditPresetTags) onEditPresetTags (i); };
+    presetsPanel.onMove = [this] (int from, int to)
+    {
+        if (! onMovePreset || from == to)
+            return;
+        if (! library.exists (to))
+        {
+            onMovePreset (from, to);
+            return;
+        }
+        // a preset is in the way: overwrite only after asking (it goes to the recycle bin)
+        confirm ("Replace " + library.nameOf (to) + "?",
+                 library.nameOf (from) + " moves to " + PresetLibrary::locationText (to) + ", replacing " + library.nameOf (to)
+                     + ". " + PresetLibrary::locationText (from) + " becomes empty. The replaced preset goes to the recycle bin.",
+                 "REPLACE", true, [this, from, to] { if (onMovePreset) onMovePreset (from, to); });
+    };
     presetsPanel.getTags = [this] (int i) { return library.tagsOf (i); };
     presetsPanel.getAllTags = [this] { return library.allTags(); };
     presetsPanel.matches = [this] (int i, const String& text, const String& tag) { return library.matches (i, text, tag); };

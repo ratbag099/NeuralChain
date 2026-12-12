@@ -205,3 +205,23 @@ bool PresetLibrary::matches (int index, const String& text, const String& tag) c
             return true;
     return false;
 }
+
+bool PresetLibrary::move (int from, int to)
+{
+    if (! exists (from) || ! isPositiveAndBelow (to, numPresets) || from == to)
+        return false;
+
+    if (exists (to) && ! remove (to))   // the one it replaces can be restored from the recycle bin
+        return false;
+
+    if (! fileFor (from).moveFileTo (fileFor (to)))
+        return false;
+
+    present[(size_t) to] = true;
+    names[(size_t) to] = names[(size_t) from];
+    tags[(size_t) to] = tags[(size_t) from];
+    present[(size_t) from] = false;
+    names[(size_t) from] = {};
+    tags[(size_t) from] = {};
+    return true;
+}

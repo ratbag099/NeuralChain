@@ -86,7 +86,11 @@ private:
     Setlists setlists;
     std::map<String, uint32> lastAutoRestart;   // plugin name -> when its crashed helper was last restarted (ms)
     void showSetlists();
+    void movePreset (int from, int to);   // drag in PRESETS (asked first when it replaces one)
     void adviseBufferSize();          // warns once when the audio buffer is below 64 samples
+    /** Touch controls always on (menu, Ctrl+T, --touch at launch): hides the mouse pointer. Remembered. */
+    void setTouchForced (bool on, bool tell = true);
+    bool touchForced = false;
     int lastAdvisedBuffer = 0;
     std::vector<int> recentPresets;   // last presets played, newest first (prepared in the background too)
     std::unique_ptr<FootController> foot;

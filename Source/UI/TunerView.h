@@ -58,6 +58,7 @@ public:
     std::function<String (int)> getName;            // "" = empty slot
     std::function<int()> getCurrent;
     std::function<void (int)> onLoad, onSaveHere, onDelete, onEditTags;
+    std::function<void (int from, int to)> onMove;   // a preset dragged onto another slot (hold, then drag)
     std::function<void()> onPluginPresets;
     std::function<StringArray (int)> getTags;
     std::function<StringArray()> getAllTags;
@@ -91,4 +92,5 @@ private:
     OwnedArray<Slot> slots;
     Rectangle<int> filterRow;
     int numMatches = 0;
+    int dragFrom = -1, dragTo = -1;   // a preset being dragged to another slot (hold, then drag)
 };

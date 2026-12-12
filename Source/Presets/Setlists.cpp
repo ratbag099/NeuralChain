@@ -244,3 +244,26 @@ void Setlists::setPosition (int pos)
     position = pos;
     changed();
 }
+
+void Setlists::presetMoved (int from, int to)
+{
+    // songs follow the moved preset; the one it replaced is gone from them
+    bool any = false;
+    for (auto& list : lists)
+        for (auto& song : list.songs)
+        {
+            auto& p = song.presets;
+            const auto before = p.size();
+            p.erase (std::remove (p.begin(), p.end(), to), p.end());
+            any |= p.size() != before;
+            for (auto& slot : p)
+                if (slot == from)
+                {
+                    slot = to;
+                    any = true;
+                }
+        }
+
+    if (any)
+        changed();
+}
