@@ -3,6 +3,7 @@
 #include "UI/MainMenuPanel.h"
 #include "UI/TouchMenu.h"
 #include "UI/SetlistBox.h"
+#include "Presets/SessionFile.h"
 #include "Audio/OutputEq.h"
 #include "Native/NativeBlocks.h"
 #include "Audio/Tempo.h"
@@ -123,6 +124,16 @@ MainComponent::MainComponent (bool isPlugin)
         view->slotReplaced (old, now);
     };
     engine.onMessage = [this] (const String& m) { view->showMessage (m, 9000); };
+
+    // presets from another computer (a session from the desktop on the Steam Deck): the same plugin by name
+    engine.relocatePlugin = [this] (const PluginDescription& wanted) -> std::optional<PluginDescription>
+    {
+        for (auto& d : knownList.getTypes())
+            if (d.name.equalsIgnoreCase (wanted.name) && d.pluginFormatName == wanted.pluginFormatName
+                  && (! File::isAbsolutePath (d.fileOrIdentifier) || File (d.fileOrIdentifier).exists()))
+                return d;
+        return std::nullopt;
+    };
     RemoteHost::onCrashed = [safe = SafePointer<MainComponent> (this)] (const String& name)
     {
         if (safe == nullptr)
@@ -235,6 +246,7 @@ MainComponent::~MainComponent()
     AppSettings::get().save();
 
     engine.onSlotAboutToBeRemoved = nullptr;
+    engine.relocatePlugin = nullptr;
     engine.onSlotReplaced = nullptr;
     engine.onMessage = nullptr;
     RemoteHost::onCrashed = nullptr;
@@ -806,6 +818,70 @@ void MainComponent::exportChain()
     });
 }
 
+void MainComponent::exportSession()
+{
+    const auto name = "NeuralChain " + Time::getCurrentTime().formatted ("%Y-%m-%d") + SessionFile::extension;
+    chooser = std::make_unique<FileChooser> ("Export the whole session (presets, setlists, settings, captures)",
+                                             AppSettings::get().getLastChainDir().getChildFile (name), "*" + SessionFile::extension);
+    chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::warnAboutOverwriting,
+                          [this] (const FileChooser& fc)
+    {
+        const auto f = fc.getResult();
+        if (f == File())
+            return;
+
+        AppSettings::get().setLastChainDir (f.getParentDirectory());
+
+        // the chain as it is now, so the other computer starts where this one is
+        if (! engine.isLoading())
+            ChainFile::autosave (engine);
+        rememberCurrent();
+
+        const auto r = SessionFile::exportTo (f.withFileExtension (SessionFile::extension));
+        Logger::writeToLog (r.error.isNotEmpty() ? "Session export failed: " + r.error : "Session exported: " + r.summary);
+        view->showMessage (r.error.isNotEmpty() ? r.error
+                                                : "Session exported (" + r.summary + "): " + f.withFileExtension (SessionFile::extension).getFileName()
+                                                    + " - copy it to the other computer and use Import session there", 12000);
+    });
+}
+
+void MainComponent::importSession()
+{
+    chooser = std::make_unique<FileChooser> ("Import a session", AppSettings::get().getLastChainDir(), "*" + SessionFile::extension);
+    chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this] (const FileChooser& fc)
+    {
+        const auto f = fc.getResult();
+        if (f == File())
+            return;
+
+        AppSettings::get().setLastChainDir (f.getParentDirectory());
+        const auto r = SessionFile::inspect (f);
+        if (r.error.isNotEmpty())
+        {
+            view->showMessage (r.error, 9000);
+            return;
+        }
+
+        view->confirm ("Import session?",
+                       r.summary + ".\n\nIt REPLACES all presets, the setlists and the settings here (they are backed up first). "
+                       "NeuralChain quits now; start it again to load the session.",
+                       "QUIT AND IMPORT", true,
+                       [safe = SafePointer<MainComponent> (this), f]
+        {
+            const auto staged = SessionFile::stageImport (f);
+            if (staged.error.isNotEmpty())
+            {
+                if (safe != nullptr)
+                    safe->view->showMessage (staged.error, 9000);
+                return;
+            }
+
+            Logger::writeToLog ("Session staged for the next start: " + staged.summary);
+            JUCEApplication::getInstance()->systemRequestedQuit();
+        });
+    });
+}
+
 void MainComponent::showSetlists()
 {
     auto box = std::make_unique<SetlistBox> (setlists);
@@ -884,6 +960,12 @@ void MainComponent::showMenu()
                     sw (18, "Keep one of each", [] { return (bool) AppSettings::get().getValue ("keepOneOfEach", true); }) };
     if (! pluginMode)
         setup.items.push_back (sw (17, "Separate processes", [] { return (bool) AppSettings::get().getValue ("outOfProcess", false); }));
+    if (! pluginMode)
+    {
+        setup.items.push_back (caption ("SESSION (ALL PRESETS, SETLISTS, SETTINGS)"));
+        setup.items.push_back (tile (30, "Export session"));
+        setup.items.push_back (tile (31, "Import session"));
+    }
     setup.items.push_back (caption ("APP"));
     setup.items.push_back (sw (24, "Touch mode (no pointer)", [this] { return touchForced; }));
     setup.items.push_back (sw (11, "Autosave on preset change", [] { return (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true); }));
@@ -920,6 +1002,8 @@ void MainComponent::showMenu()
             case 16: safe->view->openLooper(); break;
             case 21: safe->view->showLoops(); break;
             case 22: safe->showSetlists(); break;
+            case 30: safe->exportSession(); break;
+            case 31: safe->importSession(); break;
             case 25: safe->view->toggleDrawer (AppView::gateDrawer); break;
             case 26: safe->view->toggleDrawer (AppView::presetsDrawer); break;
             case 27: safe->view->toggleDrawer (AppView::pluginsDrawer); break;

@@ -262,6 +262,10 @@ public:
     std::function<void (SlotProcessor* old, SlotProcessor* now)> onSlotReplaced;
     std::function<void (const String&)> onMessage;
 
+    /** A preset's plugin is not where the preset says (made on another computer, e.g. Windows -> Steam Deck): returns
+        the installed plugin to use instead (found by name), or nothing. Any thread. */
+    std::function<std::optional<PluginDescription> (const PluginDescription&)> relocatePlugin;
+
 private:
     using Node = AudioProcessorGraph::Node;
 

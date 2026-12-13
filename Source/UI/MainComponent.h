@@ -55,6 +55,8 @@ private:
     void newPreset();
     void importChain();
     void exportChain();
+    void exportSession();
+    void importSession();
     void rememberCurrent();
     void updateHeader();
     /** A/B: flips between the unsaved edits (A) and the saved preset (B). */

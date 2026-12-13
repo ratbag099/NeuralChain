@@ -8,6 +8,7 @@
 #include "Settings/Logging.h"
 #include "Settings/SessionMonitor.h"
 #include "UI/MainComponent.h"
+#include "Presets/SessionFile.h"
 
 class NeuralChainApplication final : public JUCEApplication
 {
@@ -62,6 +63,10 @@ public:
         Logger::writeToLog ("Started. " + SystemStats::getOperatingSystemName() + ", " + SystemStats::getCpuModel());
         if (previous.isNotEmpty())
             Logger::writeToLog ("Previous session: " + previous);
+
+        // a session imported in the last run (menu: Import session): applied before anything reads presets or settings
+        if (const auto imported = SessionFile::applyPending(); imported.isNotEmpty())
+            Logger::writeToLog (imported);
 
         // Linux: Windows plugins in Bottles run with their bottle's Wine (inherited by the scanner / host processes)
         WineBridge::installWineLoader();

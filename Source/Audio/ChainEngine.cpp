@@ -2060,6 +2060,13 @@ std::vector<ChainEngine::LoadItem> ChainEngine::itemsFromXml (const XmlElement& 
 
         LoadItem item;
         item.spec = *spec;
+
+        // made on another computer: the same plugin, installed somewhere else here
+        if (relocatePlugin && File::isAbsolutePath (item.spec.plugin.fileOrIdentifier)
+              && ! File (item.spec.plugin.fileOrIdentifier).exists())
+            if (auto here = relocatePlugin (item.spec.plugin))
+                item.spec.plugin = *here;
+
         item.state.fromBase64Encoding (e->getStringAttribute ("state"));
         item.inDb = (float) e->getDoubleAttribute ("inGainDb", 0.0);
         item.outDb = (float) e->getDoubleAttribute ("outGainDb", 0.0);

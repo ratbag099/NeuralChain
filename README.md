@@ -9,6 +9,14 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
 
 ## Changes since 0.16
 
+- **Move your whole setup to another computer** (desktop -> Steam Deck): menu > SETUP > **Export session** writes one
+  `.ncsession` file with every preset, the setlists, the current chain, your settings and the NAM captures / IRs the
+  presets use. Copy it over and use **Import session** there: NeuralChain quits, and at the next start replaces its
+  presets, setlists and settings with the session's (the old ones are kept in `NeuralChain/backups`). Captures go to
+  the NAM / IR folders ("From session") and the presets point at them. Settings that belong to one computer stay
+  (audio device, folders, plugin scan, MIDI inputs, touch mode, TONE3000 sign-in).
+- **Presets from another computer find their plugins**: a plugin that is not where the preset says (Windows path on
+  the Steam Deck) is matched by name to the one installed here.
 - **Fix: a new block plays only its own section.** A Neural DSP plugin that was not loaded yet loads its own default
   preset a moment after it starts, which switched its other sections back on (a new reverb block played the whole
   plugin). NeuralChain now checks a new instance again 0.5, 1.5 and 4 s after loading and switches everything but the
