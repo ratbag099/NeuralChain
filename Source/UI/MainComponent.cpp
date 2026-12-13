@@ -937,6 +937,13 @@ void MainComponent::showMenu()
         tile (6, "Import .nchain"), tile (7, "Export .nchain"),
         caption ("CHAIN"),
         row (8, "Remove INPUT 2", {}, engine.isPathEnabled (1)) };
+    if (! pluginMode)
+    {
+        // everything at once, to move it to another computer
+        preset.items.push_back (caption ("SESSION (ALL PRESETS + SETTINGS)"));
+        preset.items.push_back (tile (30, "Export session"));
+        preset.items.push_back (tile (31, "Import session"));
+    }
 
     play.header = "PLAY";
     play.items = {
@@ -960,12 +967,6 @@ void MainComponent::showMenu()
                     sw (18, "Keep one of each", [] { return (bool) AppSettings::get().getValue ("keepOneOfEach", true); }) };
     if (! pluginMode)
         setup.items.push_back (sw (17, "Separate processes", [] { return (bool) AppSettings::get().getValue ("outOfProcess", false); }));
-    if (! pluginMode)
-    {
-        setup.items.push_back (caption ("SESSION (ALL PRESETS, SETLISTS, SETTINGS)"));
-        setup.items.push_back (tile (30, "Export session"));
-        setup.items.push_back (tile (31, "Import session"));
-    }
     setup.items.push_back (caption ("APP"));
     setup.items.push_back (sw (24, "Touch mode (no pointer)", [this] { return touchForced; }));
     setup.items.push_back (sw (11, "Autosave on preset change", [] { return (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true); }));

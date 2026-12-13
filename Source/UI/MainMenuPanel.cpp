@@ -34,6 +34,23 @@ std::vector<MainMenuPanel::Placed> MainMenuPanel::layout() const
         int y = top + headerH;
         const auto& items = columns[(size_t) c].items;
 
+        // a column that would run past the bottom gets shorter rows (never below 42), so nothing is cut off
+        int rows = 0, fixedH = 0;
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            if (items[i].isHeader)
+            {
+                fixedH += (i > 0 ? captionGap : 0) + 30;
+                continue;
+            }
+            if (items[i].half && i + 1 < items.size() && items[i + 1].half && ! items[i + 1].isHeader)
+                ++i;
+            ++rows;
+            fixedH += rowGap;
+        }
+        const int room = getHeight() - 14 - y - fixedH;
+        const int rowH = rows > 0 ? jlimit (42, MainMenuPanel::rowHeight, room / rows) : MainMenuPanel::rowHeight;
+
         for (size_t i = 0; i < items.size(); ++i)
         {
             const auto& it = items[i];
@@ -50,18 +67,18 @@ std::vector<MainMenuPanel::Placed> MainMenuPanel::layout() const
                 // pair with the next half item when there is one
                 const bool pairNext = i + 1 < items.size() && items[i + 1].half && ! items[i + 1].isHeader;
                 const int w = pairNext ? (colW - rowGap) / 2 : colW;
-                out.push_back ({ { x, y, w, rowHeight }, &it });
+                out.push_back ({ { x, y, w, rowH }, &it });
                 if (pairNext)
                 {
-                    out.push_back ({ { x + w + rowGap, y, colW - w - rowGap, rowHeight }, &items[i + 1] });
+                    out.push_back ({ { x + w + rowGap, y, colW - w - rowGap, rowH }, &items[i + 1] });
                     ++i;
                 }
-                y += rowHeight + rowGap;
+                y += rowH + rowGap;
             }
             else
             {
-                out.push_back ({ { x, y, colW, rowHeight }, &it });
-                y += rowHeight + rowGap;
+                out.push_back ({ { x, y, colW, rowH }, &it });
+                y += rowH + rowGap;
             }
         }
     }
