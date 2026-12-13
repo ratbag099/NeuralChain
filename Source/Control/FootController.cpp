@@ -827,11 +827,11 @@ FootController::SwitchInfo FootController::describe (int sw) const
 
     if (mode == Mode::looper && sw == 0)
     {
-        // hold 1 = record the output; while recording the hold label shows the time
+        // hold 1 = record the output to a file (not the loop - the tap records that); while it runs: the time
         const auto& rec = Recorder::get();
-        info.hold = rec.isRecording() ? "HOLD: STOP REC " + String ((int) rec.getSeconds() / 60) + ":"
+        info.hold = rec.isRecording() ? "HOLD: END FILE " + String ((int) rec.getSeconds() / 60) + ":"
                                             + String ((int) rec.getSeconds() % 60).paddedLeft ('0', 2)
-                                      : String ("HOLD: RECORD");
+                                      : String ("HOLD: TO FILE");
     }
     if (mode == Mode::looper && sw == 1) info.hold = "HOLD: CLEAR";
     if (sw == 2 && onToggleMetronome)    info.hold = "HOLD: CLICK";

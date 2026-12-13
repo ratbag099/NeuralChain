@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NeuralChain - gear view mockup (one scrolling board)</title>
+<style>
+html,body{margin:0;background:#1a1b1f;color:#e6e8ec;font-family:"Segoe UI",system-ui,sans-serif}
+#wrap{padding:16px}
+#note{max-width:1200px;margin:0 auto 12px;color:#a4a8b2;font-size:14px}
+#scaler{transform-origin:top left}
+#gv *{box-sizing:border-box}
+.bar{position:absolute;left:0;width:1200px;background:#0c0d11;color:#5a5e69;font-size:18px;display:flex;align-items:center;justify-content:center}
+#board{position:absolute;left:0;top:268px;width:1200px;height:304px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;touch-action:pan-x}
+#board::-webkit-scrollbar{display:none}
+#row{position:relative;height:304px;display:flex;align-items:flex-start;padding:0 16px;gap:0}
+.gear{position:relative;flex:none;height:296px;border-radius:18px;background:#14161c;border:1.5px solid #2a2d36;overflow:hidden}
+.gear.off{opacity:.55}
+.strip{position:absolute;left:0;top:0;right:0;height:6px}
+.arrow{flex:none;width:34px;height:296px;display:flex;align-items:center;justify-content:center;color:#2ec4b6;font-size:26px}
+.knob{position:absolute;width:100px;text-align:center;touch-action:pan-x;cursor:ns-resize;user-select:none}
+.btn{position:absolute;background:#121419;border:1.5px solid #262932;border-radius:14px;color:#e6e8ec;display:flex;align-items:center;justify-content:center;font-weight:600;cursor:pointer;user-select:none}
+.stomp{position:absolute;width:76px;height:76px;border-radius:50%;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.title{position:absolute;left:16px;top:16px;font-size:20px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub{position:absolute;left:16px;top:42px;font-size:15px;color:#a4a8b2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#map{position:absolute;left:16px;top:212px;width:1168px;height:44px;border-radius:12px;background:#0c0d11;border:1.5px solid #262932;overflow:hidden;cursor:pointer;touch-action:none}
+#win{position:absolute;top:0;height:100%;border:3px solid #2ec4b6;border-radius:10px;background:rgba(46,196,182,.10);pointer-events:none}
+</style>
+</head>
+<body>
+<div id="wrap">
+<div id="note">Gear view mockup: every block on one board, in signal order, at full touch size. Swipe the board sideways (or drag the overview bar / tap a block in it to jump). Knobs turn with an up / down drag; a sideways swipe that starts on a knob still scrolls the board. Tap the round footswitch of a pedal (or the ON button of the amp / cab / EQ) to switch it.</div>
+<div id="scaler">
+<div id="gv" style="width:1200px;height:800px;background:#000;border-radius:18px;position:relative;overflow:hidden">
+  <div class="bar" style="top:0;height:136px;border-bottom:1px solid #1d1f26">HEADER (preset name, CLICK, MUTE, MASTER, CPU)</div>
+  <div style="position:absolute;left:16px;top:148px;width:1168px;height:48px;display:flex;align-items:center;gap:12px">
+    <div style="display:flex;border:1.5px solid #262932;border-radius:12px;overflow:hidden;font-size:18px;font-weight:600">
+      <div style="padding:12px 22px;color:#9a9ea8">GRID</div><div style="padding:12px 22px;background:#2ec4b6;color:#062925">GEAR</div><div style="padding:12px 22px;color:#9a9ea8">STAGE</div>
+    </div>
+    <div style="flex:1;text-align:center;font-size:18px;font-weight:600;color:#9fe8f5"><span style="border:2px solid #5fd0e6;border-radius:20px;padding:8px 40px">SCENE A</span></div>
+    <div style="font-size:18px;color:#9a9ea8;width:260px;text-align:right">INPUT 1</div>
+  </div>
+  <div id="map"><div id="mapRow" style="position:absolute;inset:0"></div><div id="win"></div></div>
+  <div id="board"><div id="row"></div></div>
+  <div class="bar" style="top:580px;height:220px;border-top:1px solid #1d1f26">FOOTER (mode strips + six footswitches)</div>
+</div>
+</div>
+</div>
+<script>
+const C={pre:'#e9c46a',amp:'#f2a65a',cab:'#a77be8',eq:'#5fd0e6',post:'#45c27a'};
+const G=[
+ {n:'Compressor',p:'Plini X',t:'pre',on:true,k:[['Sustain',62,'%'],['Attack',30,'ms'],['Level',50,'%']]},
+ {n:'Overdrive',p:'Plini X',t:'pre',on:true,k:[['Drive',40,'%'],['Tone',55,'%'],['Level',70,'%']]},
+ {n:'Electric Sunrise',p:'Plini X',t:'amp',on:true,ch:['CLEAN','CRUNCH','LEAD'],c:2,k:[['Gain',65,''],['Bass',50,''],['Mid',58,''],['Treble',60,''],['Presence',45,''],['Master',40,''],['Depth',30,'']]},
+ {n:'Cab',p:'Plini X',t:'cab',on:true,cabs:4,cab:1,k:[['Mic dist.',35,'cm'],['Level',50,'%']]},
+ {n:'Graphic EQ',p:'Plini X',t:'eq',on:false,eq:[50,55,45,40,60,65,50]},
+ {n:'Delay',p:'Plini X',t:'post',on:true,k:[['Time',48,'%'],['Feedback',35,'%'],['Mix',25,'%'],['Sync',100,'']]},
+ {n:'Chorus',p:'Plini X',t:'post',on:true,split:true,k:[['Rate',30,'%'],['Depth',50,'%'],['Mix',40,'%']]},
+ {n:'Reverb',p:'Plini X',t:'post',on:true,k:[['Decay',55,'%'],['Pre-delay',20,'ms'],['Mix',30,'%']]}];
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const width=g=>g.t==='amp'?190+g.k.length*104+24:g.t==='cab'?566:g.t==='eq'?560:Math.max(3,g.k.length)*104+24;
+function knob(gi,ki,x,y,col){
+ const [name,v,u]=G[gi].k[ki];const a0=-225,a=a0+270*v/100,r=36,cx=50,cy=44;
+ const p=d=>[cx+r*Math.cos(d*Math.PI/180),cy+r*Math.sin(d*Math.PI/180)];
+ const arc=(f,t)=>{const s=p(f),e=p(t);return `M${s[0]} ${s[1]} A${r} ${r} 0 ${t-f>180?1:0} 1 ${e[0]} ${e[1]}`};
+ const val=name==='Sync'?(v>50?'ON':'OFF'):Math.round(v)+(u?' '+u:'');const tip=p(a);
+ return `<div class="knob" style="left:${x}px;top:${y}px" data-g="${gi}" data-k="${ki}">
+  <svg width="100" height="90" viewBox="0 0 100 90"><path d="${arc(a0,45)}" stroke="#262932" stroke-width="9" fill="none" stroke-linecap="round"/>
+  ${v>0?`<path d="${arc(a0,a)}" stroke="${col}" stroke-width="9" fill="none" stroke-linecap="round"/>`:''}
+  <circle cx="${cx}" cy="${cy}" r="24" fill="#121419" stroke="#2a2d36" stroke-width="2"/>
+  <line x1="${cx}" y1="${cy}" x2="${tip[0]-(tip[0]-cx)*0.4}" y2="${tip[1]-(tip[1]-cy)*0.4}" stroke="#e6e8ec" stroke-width="4.5" stroke-linecap="round"/></svg>
+  <div style="font-size:19px;font-weight:600;margin-top:-6px">${esc(val)}</div>
+  <div style="font-size:17px;color:#a4a8b2">${esc(name)}</div></div>`;
+}
+function onBtn(gi,x,y){const on=G[gi].on;
+ return `<div class="btn" data-on="${gi}" style="left:${x}px;top:${y}px;width:88px;height:56px;font-size:19px;color:${on?'#ff4d42':'#9a9ea8'};border-color:${on?'#ff4d42':'#262932'}">${on?'ON':'OFF'}</div>`;}
+function gear(g,gi){
+ const col=C[g.t],w=width(g);let h=`<div class="gear ${g.on||g.t==='amp'?'':'off'}" id="g${gi}" style="width:${w}px"><div class="strip" style="background:${col}"></div>`;
+ const tw=g.t==='amp'?160:w-(g.t==='pre'||g.t==='post'?32:140);
+ h+=`<div class="title" style="width:${tw}px">${esc(g.n)}</div><div class="sub" style="width:${tw}px">${g.split?'SPLIT · ':''}${esc(g.p)}</div>`;
+ if(g.t==='pre'||g.t==='post'){
+  const n=g.k.length,x0=(w-n*104)/2+2;
+  g.k.forEach((k,i)=>h+=knob(gi,i,x0+i*104,74,col));
+  h+=`<div class="stomp" data-on="${gi}" style="left:${w/2-38}px;top:208px;border:8px solid ${g.on?'#ff4d42':'#2a2d36'}"><div style="width:22px;height:22px;border-radius:50%;background:${g.on?'#ff4d42':'#3a3d47'}"></div></div>`;
+ } else if(g.t==='amp'){
+  h+=`<div class="sub" style="top:66px;width:160px;color:#f2a65a;font-weight:600">${g.ch[g.c]} CHANNEL</div>`;
+  h+=`<div class="stomp" data-on="${gi}" style="left:58px;top:150px;border:8px solid ${g.on?'#ff4d42':'#2a2d36'}"><div style="font-size:18px;font-weight:700;color:${g.on?'#ff4d42':'#9a9ea8'}">${g.on?'ON':'OFF'}</div></div>`;
+  h+=`<div style="position:absolute;left:186px;top:14px;width:1px;height:266px;background:#1d1f26"></div>`;
+  const cw=(w-210-16)/g.ch.length;
+  g.ch.forEach((c,i)=>h+=`<div class="btn" data-ch="${gi}:${i}" style="left:${204+i*cw}px;top:18px;width:${cw-8}px;height:60px;font-size:20px;${i===g.c?'background:#f2a65a;color:#412402;border-color:#f2a65a':''}">${c}</div>`);
+  g.k.forEach((k,i)=>h+=knob(gi,i,204+i*104,120,col));
+ } else if(g.t==='cab'){
+  h+=onBtn(gi,w-104,14);
+  [0,1].forEach(i=>h+=`<div style="position:absolute;left:${40+i*140}px;top:82px;width:120px;height:120px;border-radius:50%;background:#000;border:3px solid #2a2d36;display:flex;align-items:center;justify-content:center"><div style="width:76px;height:76px;border-radius:50%;border:3px solid #262932;display:flex;align-items:center;justify-content:center"><div style="width:34px;height:34px;border-radius:50%;background:${col}"></div></div></div>`);
+  h+=`<div class="btn" data-cab="${gi}:-1" style="left:24px;top:220px;width:72px;height:60px;font-size:32px">&lsaquo;</div>
+      <div style="position:absolute;left:100px;top:220px;width:134px;height:60px;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:600">CAB ${g.cab+1} / ${g.cabs}</div>
+      <div class="btn" data-cab="${gi}:1" style="left:238px;top:220px;width:72px;height:60px;font-size:32px">&rsaquo;</div>`;
+  h+=knob(gi,0,336,110,col)+knob(gi,1,446,110,col);
+ } else {
+  h+=onBtn(gi,w-104,14);
+  const lab=['63','160','400','1k','2.5k','6k','12k'];
+  g.eq.forEach((v,i)=>{const x=24+i*76,yT=86,hT=160,ty=yT+hT-(v/100)*hT,mid=yT+hT/2;
+   h+=`<div data-eq="${gi}:${i}" style="position:absolute;left:${x}px;top:70px;width:68px;height:226px;touch-action:pan-x;cursor:ns-resize">
+    <div style="position:absolute;left:30px;top:${yT-70}px;width:8px;height:${hT}px;border-radius:4px;background:#262932"></div>
+    <div style="position:absolute;left:30px;top:${Math.min(mid,ty)-70}px;width:8px;height:${Math.abs(ty-mid)}px;background:${col}"></div>
+    <div style="position:absolute;left:4px;top:${ty-70-20}px;width:60px;height:40px;border-radius:12px;background:#e6e8ec;border:3px solid ${col}"></div>
+    <div style="position:absolute;left:0;top:${yT+hT-70+10}px;width:68px;text-align:center;font-size:17px;color:#a4a8b2">${lab[i]}</div></div>`;});
+ }
+ return h+'</div>';
+}
+function draw(){
+ const row=document.getElementById('row');let h='';
+ G.forEach((g,i)=>{if(i)h+=`<div class="arrow">&rsaquo;</div>`;h+=gear(g,i);});
+ h+=`<div class="arrow">&rsaquo;</div><div class="gear" style="width:100px;border-style:dashed;display:flex;align-items:center;justify-content:center;font-size:40px;color:#5a5e69;background:#000">+</div><div style="flex:none;width:16px"></div>`;
+ row.innerHTML=h;
+ row.querySelectorAll('[data-on]').forEach(e=>e.onclick=()=>{const g=G[+e.dataset.on];g.on=!g.on;draw();});
+ row.querySelectorAll('[data-ch]').forEach(e=>e.onclick=()=>{const [gi,i]=e.dataset.ch.split(':').map(Number);G[gi].c=i;draw();});
+ row.querySelectorAll('[data-cab]').forEach(e=>e.onclick=()=>{const [gi,d]=e.dataset.cab.split(':').map(Number);const g=G[gi];g.cab=(g.cab+d+g.cabs)%g.cabs;draw();});
+ row.querySelectorAll('.knob').forEach(e=>e.onpointerdown=ev=>startDrag(ev,v=>G[+e.dataset.g].k[+e.dataset.k][1]=v,G[+e.dataset.g].k[+e.dataset.k][1],1.2));
+ row.querySelectorAll('[data-eq]').forEach(e=>e.onpointerdown=ev=>{const [gi,i]=e.dataset.eq.split(':').map(Number);startDrag(ev,v=>G[gi].eq[i]=v,G[gi].eq[i],1.6);});
+ map();
+}
+let drag=null;
+function scale(){return document.getElementById('scaler').getBoundingClientRect().width/1200;}
+function startDrag(ev,set,v0,k){drag={set,v0,k,x0:ev.clientX,y0:ev.clientY,mode:null};}
+window.addEventListener('pointermove',m=>{if(!drag)return;const s=scale(),dx=(m.clientX-drag.x0)/s,dy=(drag.y0-m.clientY)/s;
+ if(!drag.mode){if(Math.abs(dx)>8&&Math.abs(dx)>Math.abs(dy)){drag.mode='scroll';drag.sl=document.getElementById('board').scrollLeft;}else if(Math.abs(dy)>6)drag.mode='turn';}
+ if(drag.mode==='turn'){drag.set(Math.max(0,Math.min(100,Math.round(drag.v0+dy/drag.k))));const sl=document.getElementById('board').scrollLeft;draw();document.getElementById('board').scrollLeft=sl;}
+ else if(drag.mode==='scroll'){document.getElementById('board').scrollLeft=drag.sl-dx;}});
+window.addEventListener('pointerup',()=>drag=null);
+let boardDrag=null;
+document.getElementById('board').addEventListener('pointerdown',e=>{if(e.target.closest('.knob,[data-eq],.btn,.stomp'))return;boardDrag={x:e.clientX,sl:e.currentTarget.scrollLeft};});
+window.addEventListener('pointermove',e=>{if(boardDrag)document.getElementById('board').scrollLeft=boardDrag.sl-(e.clientX-boardDrag.x)/scale();});
+window.addEventListener('pointerup',()=>boardDrag=null);
+function map(){
+ const b=document.getElementById('board'),row=document.getElementById('row'),total=row.scrollWidth,mw=1168,f=mw/total;
+ let h='';G.forEach((g,i)=>{const el=document.getElementById('g'+i);
+  h+=`<div data-jump="${i}" style="position:absolute;left:${el.offsetLeft*f}px;top:6px;width:${Math.max(6,el.offsetWidth*f-2)}px;height:28px;border-radius:6px;background:${C[g.t]};opacity:${g.on?0.85:0.3};font-size:12px;color:#000;font-weight:700;overflow:hidden;white-space:nowrap;padding:5px 4px">${esc(g.n)}</div>`;});
+ document.getElementById('mapRow').innerHTML=h;
+ const win=document.getElementById('win');win.style.left=(b.scrollLeft*f)+'px';win.style.width=(1200*f)+'px';
+}
+document.getElementById('board').addEventListener('scroll',map);
+const mapEl=document.getElementById('map');
+function jump(e){const r=mapEl.getBoundingClientRect(),s=scale(),x=(e.clientX-r.left)/s,total=document.getElementById('row').scrollWidth;
+ document.getElementById('board').scrollLeft=x/1168*total-600;}
+let mapDown=false;
+mapEl.addEventListener('pointerdown',e=>{mapDown=true;jump(e);});
+window.addEventListener('pointermove',e=>{if(mapDown)jump(e);});
+window.addEventListener('pointerup',()=>mapDown=false);
+function fit(){const w=Math.min(1200,window.innerWidth-32),s=w/1200,sc=document.getElementById('scaler');
+ sc.style.transform=`scale(${s})`;sc.style.width='1200px';sc.style.height=(800*s)+'px';}
+window.addEventListener('resize',fit);fit();draw();
+</script>
+</body>
+</html>

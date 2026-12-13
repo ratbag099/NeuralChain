@@ -86,6 +86,15 @@ private:
 /** Draws text that shrinks horizontally (down to 70 %) before it is cut with an ellipsis. */
 void drawFittedLine (Graphics&, const String&, Rectangle<float>, Justification, Font, Colour);
 
+/** Breaks text into at most maxLines lines at the font's own size (never squeezed or shrunk): at spaces, inside a
+    word only when the word alone is too wide; text that still does not fit ends in an ellipsis. */
+StringArray wrapLines (const String&, const Font&, float width, int maxLines);
+
+/** Draws wrapLines() in r: the lines are placed by the vertical part of j (top / centre / bottom), each line by its
+    horizontal part. lineHeight 0 = 1.15 x the font height. Returns the height used. */
+float drawWrappedLines (Graphics&, const String&, Rectangle<float> r, Justification j, Font, Colour, int maxLines,
+                        float lineHeight = 0.0f);
+
 /** Full-screen confirmation for touch: dimmed backdrop, a card with the question, two big buttons.
     Tap outside or CANCEL = no. */
 class ConfirmBox final : public Component

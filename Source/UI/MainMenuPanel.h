@@ -38,7 +38,7 @@ public:
     void mouseDown (const MouseEvent&) override;
     void mouseUp (const MouseEvent&) override;
 
-    static constexpr int rowHeight = 54, rowGap = 6;
+    static constexpr int rowHeight = 54, rowGap = 6, captionGap = 12;
 
 private:
     struct Placed { Rectangle<int> area; const Item* item = nullptr; };

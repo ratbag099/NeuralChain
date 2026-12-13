@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NeuralChain - gear view mockup (touch)</title>
+<style>
+html,body{margin:0;background:#1a1b1f;color:#e6e8ec;font-family:"Segoe UI",system-ui,sans-serif}
+#wrap{padding:16px}
+#note{max-width:1200px;margin:0 auto 12px;color:#a4a8b2;font-size:14px}
+#scaler{margin:0 auto;transform-origin:top left}
+#gv *{box-sizing:border-box}
+#gv .chip{position:absolute;top:0;width:128px;height:96px;border-radius:16px;background:#14161c;border:1.5px solid #2a2d36;display:flex;cursor:pointer;user-select:none}
+#gv .chip.sel{border:3px solid #2ec4b6;background:#0f2422}
+#gv .led{width:58px;height:100%;display:flex;align-items:center;justify-content:center;border-right:1px solid #1d1f26}
+#gv .dot{width:30px;height:30px;border-radius:50%;border:3px solid #2a2d36;display:flex;align-items:center;justify-content:center}
+#gv .btn{background:#121419;border:1.5px solid #262932;border-radius:14px;color:#e6e8ec;display:flex;align-items:center;justify-content:center;font-weight:600;cursor:pointer;user-select:none}
+#gv .knob{position:absolute;width:150px;text-align:center;touch-action:none;cursor:ns-resize;user-select:none}
+.bar{position:absolute;left:0;width:1200px;background:#0c0d11;border-color:#1d1f26;border-style:solid;border-width:0;color:#5a5e69;font-size:18px;display:flex;align-items:center;justify-content:center}
+</style>
+</head>
+<body>
+<div id="wrap">
+<div id="note">Gear view mockup at the app's 1200 x 800 design size (scaled to fit this window). Tap a block to select it, tap its LED (top-right corner) to switch it on / off, try the amp channels, cab arrows, knob pages, and drag knobs up / down.</div>
+<div id="scaler">
+<div id="gv" style="width:1200px;height:800px;background:#000;border-radius:18px;position:relative;overflow:hidden;color:#e6e8ec">
+  <div class="bar" style="top:0;height:136px;border-bottom-width:1px">HEADER (preset name, CLICK, MUTE, MASTER, CPU)</div>
+  <div style="position:absolute;left:16px;top:148px;width:1168px;height:48px;display:flex;align-items:center;gap:12px">
+    <div style="display:flex;border:1.5px solid #262932;border-radius:12px;overflow:hidden;font-size:18px;font-weight:600">
+      <div style="padding:12px 22px;color:#9a9ea8">GRID</div><div style="padding:12px 22px;background:#2ec4b6;color:#062925">GEAR</div><div style="padding:12px 22px;color:#9a9ea8">STAGE</div>
+    </div>
+    <div style="flex:1;text-align:center;font-size:18px;font-weight:600;color:#9fe8f5"><span style="border:2px solid #5fd0e6;border-radius:20px;padding:8px 40px">SCENE A</span></div>
+    <div style="font-size:18px;color:#9a9ea8;width:260px;text-align:right">INPUT 1</div>
+  </div>
+  <div style="position:absolute;left:16px;top:244px;font-size:18px;color:#7fe3d9;font-weight:600">IN 1</div>
+  <div style="position:absolute;right:16px;top:244px;font-size:18px;color:#7fe3d9;font-weight:600">OUT</div>
+  <div id="strip" style="position:absolute;left:16px;top:212px;width:1168px;height:96px"></div>
+  <div id="panel" style="position:absolute;left:16px;top:320px;width:1168px;height:252px;background:#0c0d11;border:1.5px solid #262932;border-radius:20px"></div>
+  <div class="bar" style="top:580px;height:220px;border-top-width:1px">FOOTER (mode strips + six footswitches)</div>
+</div>
+</div>
+</div>
+<script>
+const C={pre:'#e9c46a',amp:'#f2a65a',cab:'#a77be8',eq:'#5fd0e6',post:'#45c27a'};
+const B=[
+ {n:'Compressor',p:'Plini X',t:'pre',on:true,k:[['Sustain',62,'%'],['Attack',30,'ms'],['Level',50,'%']]},
+ {n:'Overdrive',p:'Plini X',t:'pre',on:true,k:[['Drive',40,'%'],['Tone',55,'%'],['Level',70,'%']]},
+ {n:'Electric Sunrise',p:'Plini X',t:'amp',on:true,ch:['CLEAN','CRUNCH','LEAD'],c:2,k:[['Gain',65,''],['Bass',50,''],['Mid',58,''],['Treble',60,''],['Presence',45,''],['Master',40,''],['Depth',30,''],['Doubler',0,'']]},
+ {n:'Cab 2 / 4',p:'Plini X',t:'cab',on:true,cabs:4,cab:1,k:[['Mic dist.',35,'cm'],['Level',50,'%']]},
+ {n:'Graphic EQ',p:'Plini X',t:'eq',on:false,eq:[50,55,45,40,60,65,50]},
+ {n:'Delay',p:'Plini X',t:'post',on:true,k:[['Time',48,'%'],['Feedback',35,'%'],['Mix',25,'%'],['Tempo sync',100,'']]},
+ {n:'Chorus',p:'Plini X',t:'post',on:true,split:true,k:[['Rate',30,'%'],['Depth',50,'%'],['Mix',40,'%']]},
+ {n:'Reverb',p:'Plini X',t:'post',on:true,k:[['Decay',55,'%'],['Pre-delay',20,'ms'],['Mix',30,'%']]}];
+let sel=2,page=0,dragging=null;
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function strip(){
+ const s=document.getElementById('strip');let h='';
+ B.forEach((b,i)=>{const x=56+i*134;
+  h+=`<div class="chip ${i===sel?'sel':''}" style="left:${x}px;flex-direction:column" data-i="${i}">
+   <div style="display:flex;align-items:center;height:46px;padding-left:10px">
+    <div style="height:6px;width:40px;border-radius:3px;background:${C[b.t]}"></div>
+    <div style="flex:1"></div>
+    <div class="led" data-led="${i}" style="width:56px;height:46px;border-right:0;border-left:1px solid #1d1f26;border-bottom:1px solid #1d1f26;border-radius:0 14px 0 14px"><div class="dot" style="border-color:${b.on?'#ff4d42':'#2a2d36'}"><div style="width:12px;height:12px;border-radius:50%;background:${b.on?'#ff4d42':'#3a3d47'}"></div></div></div>
+   </div>
+   <div style="padding:2px 10px 0 10px;min-width:0">
+    <div style="font-size:18px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:${b.on?1:.55}">${esc(b.n)}</div>
+    <div style="font-size:15px;color:${b.split?'#d3d6dc':'#a4a8b2'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${b.split?'SPLIT · ':''}${esc(b.t==='amp'?b.ch[b.c]:b.p)}</div>
+   </div></div>`;});
+ s.innerHTML=h;
+ s.querySelectorAll('.chip').forEach(el=>el.onclick=e=>{const i=+el.dataset.i;
+  if(e.target.closest('[data-led]'))B[i].on=!B[i].on;else{sel=i;page=0;}draw();});
+}
+function knobHtml(x,y,name,v,u,col){
+ const a0=-225,a=a0+270*v/100,r=44,cx=75,cy=56;
+ const p=d=>[cx+r*Math.cos(d*Math.PI/180),cy+r*Math.sin(d*Math.PI/180)];
+ const arc=(f,t)=>{const s=p(f),e=p(t);return `M${s[0]} ${s[1]} A${r} ${r} 0 ${t-f>180?1:0} 1 ${e[0]} ${e[1]}`};
+ const isSw=name==='Tempo sync'||name==='Doubler';
+ const val=isSw?(v>50?'ON':'OFF'):Math.round(v)+(u?' '+u:'');
+ const tip=p(a);
+ return `<div class="knob" style="left:${x}px;top:${y}px" data-k="${esc(name)}">
+  <svg width="150" height="112" viewBox="0 0 150 112"><path d="${arc(a0,45)}" stroke="#262932" stroke-width="10" fill="none" stroke-linecap="round"/>
+  ${v>0?`<path d="${arc(a0,a)}" stroke="${col}" stroke-width="10" fill="none" stroke-linecap="round"/>`:''}
+  <circle cx="${cx}" cy="${cy}" r="30" fill="#121419" stroke="#2a2d36" stroke-width="2"/>
+  <line x1="${cx}" y1="${cy}" x2="${tip[0]-(tip[0]-cx)*0.45}" y2="${tip[1]-(tip[1]-cy)*0.45}" stroke="#e6e8ec" stroke-width="5" stroke-linecap="round"/></svg>
+  <div style="font-size:20px;font-weight:600;margin-top:-4px">${esc(val)}</div>
+  <div style="font-size:18px;color:#a4a8b2">${esc(name)}</div></div>`;
+}
+function panel(){
+ const b=B[sel],col=C[b.t],P=document.getElementById('panel');
+ let h=`<div style="position:absolute;left:22px;top:16px;width:230px;height:220px;border-right:1px solid #1d1f26">
+  <div data-sw="1" style="width:108px;height:108px;border-radius:50%;border:9px solid ${b.on?'#ff4d42':'#2a2d36'};display:flex;align-items:center;justify-content:center;cursor:pointer;margin:0 0 8px 52px">
+   <div style="font-size:24px;font-weight:700;color:${b.on?'#ff4d42':'#9a9ea8'}">${b.on?'ON':'OFF'}</div></div>
+  <div style="font-size:22px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:206px">${esc(b.n)}</div>
+  <div style="font-size:16px;color:#a4a8b2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:206px">${esc(b.p)}</div>
+  <div class="btn" style="width:206px;height:52px;margin-top:8px;font-size:17px">ALL PARAMETERS</div></div>`;
+ const L=276;let top=40;
+ if(b.ch){h+=`<div style="position:absolute;left:${L}px;top:16px;width:780px;height:60px;display:flex;gap:8px">`+b.ch.map((c,i)=>`<div class="btn" data-ch="${i}" style="flex:1;font-size:20px;${i===b.c?'background:#f2a65a;color:#412402;border-color:#f2a65a':''}">${c}</div>`).join('')+`</div>`;top=86;}
+ if(b.cabs){
+  h+=`<div style="position:absolute;left:${L}px;top:30px;display:flex;align-items:center;gap:20px">
+   <div class="btn" data-cab="-1" style="width:72px;height:72px;font-size:34px">&lsaquo;</div>
+   ${[0,1].map(()=>`<div style="width:120px;height:120px;border-radius:50%;background:#000;border:3px solid #2a2d36;display:flex;align-items:center;justify-content:center"><div style="width:76px;height:76px;border-radius:50%;border:3px solid #262932;display:flex;align-items:center;justify-content:center"><div style="width:36px;height:36px;border-radius:50%;background:${col}"></div></div></div>`).join('')}
+   <div class="btn" data-cab="1" style="width:72px;height:72px;font-size:34px">&rsaquo;</div>
+   <div style="font-size:26px;font-weight:600;margin-left:6px">CAB ${b.cab+1} / ${b.cabs}</div></div>`;
+  h+=knobHtml(L+640,40,...b.k[0],col)+knobHtml(L+790,40,...b.k[1],col);
+ } else if(b.eq){
+  const lab=['63','160','400','1k','2.5k','6k','12k'];
+  b.eq.forEach((v,i)=>{const x=L+20+i*118,yT=22,hT=180,ty=yT+hT-(v/100)*hT;
+   const mid=yT+hT/2;
+   h+=`<div data-eq="${i}" style="position:absolute;left:${x}px;top:0;width:72px;height:240px;touch-action:none;cursor:ns-resize">
+    <div style="position:absolute;left:32px;top:${yT}px;width:8px;height:${hT}px;border-radius:4px;background:#262932"></div>
+    <div style="position:absolute;left:32px;top:${Math.min(mid,ty)}px;width:8px;height:${Math.abs(ty-mid)}px;background:${col}"></div>
+    <div style="position:absolute;left:4px;top:${ty-22}px;width:64px;height:44px;border-radius:12px;background:#e6e8ec;border:3px solid ${col}"></div>
+    <div style="position:absolute;left:0;top:${yT+hT+12}px;width:72px;text-align:center;font-size:18px;color:#a4a8b2">${lab[i]}</div></div>`;});
+ } else {
+  const per=5,pages=Math.ceil(b.k.length/per),ks=b.k.slice(page*per,page*per+per);
+  ks.forEach((k,i)=>h+=knobHtml(L+i*160,top-(b.ch?0:10),...k,col));
+  if(pages>1)h+=`<div style="position:absolute;right:20px;top:${top-4}px;display:flex;flex-direction:column;align-items:center;gap:8px">
+   <div class="btn" data-pg="-1" style="width:72px;height:60px;font-size:32px">&lsaquo;</div><div style="font-size:18px;color:#a4a8b2">${page+1} / ${pages}</div>
+   <div class="btn" data-pg="1" style="width:72px;height:60px;font-size:32px">&rsaquo;</div></div>`;
+ }
+ P.innerHTML=h;
+ P.querySelector('[data-sw]').onclick=()=>{b.on=!b.on;draw();};
+ P.querySelectorAll('[data-ch]').forEach(e=>e.onclick=()=>{b.c=+e.dataset.ch;draw();});
+ P.querySelectorAll('[data-cab]').forEach(e=>e.onclick=()=>{b.cab=(b.cab+(+e.dataset.cab)+b.cabs)%b.cabs;b.n='Cab '+(b.cab+1)+' / '+b.cabs;draw();});
+ P.querySelectorAll('[data-pg]').forEach(e=>e.onclick=()=>{const pages=Math.ceil(b.k.length/5);page=(page+(+e.dataset.pg)+pages)%pages;draw();});
+ P.querySelectorAll('.knob').forEach(el=>el.onpointerdown=ev=>{const k=b.k.find(q=>q[0]===el.dataset.k);if(k)dragging={set:v=>k[1]=v,v0:k[1],y0:ev.clientY,scale:1.2};});
+ P.querySelectorAll('[data-eq]').forEach(el=>el.onpointerdown=ev=>{const i=+el.dataset.eq;dragging={set:v=>b.eq[i]=v,v0:b.eq[i],y0:ev.clientY,scale:1.8};});
+}
+window.addEventListener('pointermove',m=>{if(!dragging)return;const s=document.getElementById('scaler').getBoundingClientRect().width/1200;
+ dragging.set(Math.max(0,Math.min(100,Math.round(dragging.v0+(dragging.y0-m.clientY)/s/dragging.scale))));panel();strip();});
+window.addEventListener('pointerup',()=>dragging=null);
+function draw(){strip();panel();}
+function fit(){const w=Math.min(1200,window.innerWidth-32),s=w/1200,sc=document.getElementById('scaler');
+ sc.style.transform=`scale(${s})`;sc.style.width='1200px';sc.style.height=(800*s)+'px';sc.style.marginLeft=Math.max(0,(window.innerWidth-32-w)/2)+'px';}
+window.addEventListener('resize',fit);fit();draw();
+</script>
+</body>
+</html>

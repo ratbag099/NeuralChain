@@ -835,9 +835,9 @@ void MainComponent::showMenu()
     {
         Item i; i.id = id; i.text = t; i.isOn = std::move (on); return i;
     };
-    auto tile = [] (int id, const String& t)
+    auto tile = [] (int id, const String& t, bool enabled = true)
     {
-        Item i; i.id = id; i.text = t; i.half = true; return i;
+        Item i; i.id = id; i.text = t; i.half = true; i.enabled = enabled; return i;
     };
     auto caption = [] (const String& t)
     {
@@ -847,43 +847,49 @@ void MainComponent::showMenu()
     const auto bpm = Tempo::get().getBpm();
     const String bpmText = String (bpm, bpm == std::round (bpm) ? 0 : 1) + " BPM";
 
+    // three columns of short labels in groups (caption + divider): what you do to this preset, what you play with,
+    // how NeuralChain is set up
     MainMenuPanel::Column preset, play, setup;
-    preset.header = "THIS PRESET  -  " + PresetLibrary::locationText (currentPreset);
+    preset.header = "PRESET  " + PresetLibrary::locationText (currentPreset);
     preset.items = {
-        row (1, "Save preset", "CTRL+S"),
-        row (2, "Rename preset"),
-        row (3, "Save to another slot"),
-        row (4, "New empty preset"),
-        row (5, "Revert to saved", {}, library.exists (currentPreset) && engine.isDirty()),
-        row (20, abStored != nullptr ? String (abOnSaved ? "A/B: back to your edits" : "A/B: the saved preset") : String ("A/B compare"), {}, compareState() > 0),
-        row (14, "Build from a plugin preset"),
-        row (6, "Import .nchain"),
-        row (7, "Export .nchain") };
+        tile (1, "Save"), tile (2, "Rename"),
+        tile (3, "Save as ..."), tile (4, "New"),
+        tile (5, "Revert", library.exists (currentPreset) && engine.isDirty()),
+        tile (20, abStored != nullptr ? String (abOnSaved ? "A/B: edits" : "A/B: saved") : String ("A/B compare"), compareState() > 0),
+        caption ("IMPORT"),
+        row (14, "From a plugin preset"),
+        tile (6, "Import .nchain"), tile (7, "Export .nchain"),
+        caption ("CHAIN"),
+        row (8, "Remove INPUT 2", {}, engine.isPathEnabled (1)) };
 
-    play.header = "PLAY AND TOOLS";
+    play.header = "PLAY";
     play.items = {
         row (9, "Tuner", "T"),
         row (19, "Stage view", "S"),
-        row (10, String (Metronome::get().isRunning() ? "Stop" : "Start") + " metronome", bpmText),
-        row (15, "Metronome settings"),
-        row (16, "Looper and recording"),
-        row (21, "Jam to a saved loop"),
         row (22, "Setlists"),
-        row (25, "Gate & Transpose"),
-        row (8, "Remove INPUT 2 path", {}, engine.isPathEnabled (1)) };
+        caption ("TEMPO"),
+        row (10, Metronome::get().isRunning() ? "Stop click" : "Start click", bpmText),
+        row (15, "Click settings"),
+        caption ("LOOPER"),
+        row (16, "Looper & recording"),
+        row (21, "Jam to a saved loop"),
+        caption ("SOUND"),
+        row (25, "Gate & transpose") };
 
     setup.header = "SETUP";
     setup.items = { tile (26, "PRESETS"), tile (27, "PLUGINS"), tile (28, "MIDI"), tile (29, "AUDIO"),
-                    caption ("OPTIONS"),
+                    caption ("SOUND"),
                     sw (23, "Cabs off (real cab)", [this] { return engine.areCabsOff(); }),
-                    sw (24, "Touch controls always on", [this] { return touchForced; }),
-                    sw (11, "Save edits when switching", [] { return (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true); }),
-                    sw (18, "Keep one of each plugin", [] { return (bool) AppSettings::get().getValue ("keepOneOfEach", true); }) };
+                    caption ("PLUGINS"),
+                    sw (18, "Keep one of each", [] { return (bool) AppSettings::get().getValue ("keepOneOfEach", true); }) };
     if (! pluginMode)
-        setup.items.push_back (sw (17, "Plugins in separate processes", [] { return (bool) AppSettings::get().getValue ("outOfProcess", false); }));
-    setup.items.push_back (row (13, "Crash reports and logs"));
+        setup.items.push_back (sw (17, "Separate processes", [] { return (bool) AppSettings::get().getValue ("outOfProcess", false); }));
+    setup.items.push_back (caption ("APP"));
+    setup.items.push_back (sw (24, "Touch mode (no pointer)", [this] { return touchForced; }));
+    setup.items.push_back (sw (11, "Autosave on preset change", [] { return (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true); }));
+    setup.items.push_back (tile (13, "Logs"));
    #if ! JUCE_LINUX
-    setup.items.push_back (row (12, "Full screen", "F11"));
+    setup.items.push_back (tile (12, "Full screen"));
    #endif
     juce::ignoreUnused (autoSave);
 

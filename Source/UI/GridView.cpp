@@ -3,6 +3,36 @@
 namespace
 {
     constexpr float labelH = 22.0f, labelGap = 6.0f, rowGap = 14.0f, cellGap = 8.0f, barH = 52.0f, bigTile = 112.0f;
+
+    /** Lines (1 or 2) for a block's title and plugin name so both fit in 'height'. Text is never shrunk: a name that
+        is too wide wraps onto a second line when there is room (the plugin name keeps its second line longest). */
+    void fitTileLines (const String& title, const Font& titleFont, float titleH,
+                       const String& source, const Font& sourceFont, float sourceH,
+                       float width, float height, int& titleLines, int& sourceLines)
+    {
+        titleLines  = jmax (1, wrapLines (title, titleFont, width, 2).size());
+        sourceLines = jmax (1, wrapLines (source, sourceFont, width, 2).size());
+        while ((float) titleLines * titleH + (float) sourceLines * sourceH > height && (titleLines > 1 || sourceLines > 1))
+        {
+            if (titleLines > 1) --titleLines;
+            else                --sourceLines;
+        }
+    }
+
+    /** The plugin name line(s) of a block: the amp's channel first for amps (and blocks linked to an amp). */
+    String tileSource (ChainEngine& engine, SlotProcessor* s)
+    {
+        const auto& spec = s->getSpec();
+        String source = spec.sourceName();
+        const bool linked = engine.linkedAmpOf (s) != nullptr;
+        if (spec.role == ModuleRole::amp || linked)
+        {
+            const auto variants = s->getVariants().isEmpty() && linked ? engine.linkedAmpOf (s)->getVariants() : s->getVariants();
+            if (isPositiveAndBelow (s->getSelectedVariant(), variants.size()))
+                source = ModuleTypes::humanise (variants[s->getSelectedVariant()]).replace (" Amp", "") + String (CharPointer_UTF8 (" \xc2\xb7 ")) + source;
+        }
+        return source;
+    }
 }
 
 GridView::GridView (ChainEngine& e) : engine (e)
@@ -138,21 +168,6 @@ void GridView::paintBigTile (Graphics& g, SlotProcessor* s, Rectangle<float> r, 
     g.drawEllipse (led.reduced (0.5f), 1.5f);
 
     inner.removeFromTop (8.0f);
-    const auto title = s->isPlaceholder() ? "NOT LOADED" : spec.title();
-    drawFittedLine (g, title, inner.removeFromTop (26.0f), Justification::centred, Theme::font (20.0f, true),
-                    (s->isPlaceholder() ? Theme::danger : Theme::text).withMultipliedAlpha (a));
-
-    String source = spec.sourceName();
-    const bool linked = engine.linkedAmpOf (s) != nullptr;
-    if (spec.role == ModuleRole::amp || linked)
-    {
-        const auto variants = s->getVariants().isEmpty() && linked ? engine.linkedAmpOf (s)->getVariants() : s->getVariants();
-        if (isPositiveAndBelow (s->getSelectedVariant(), variants.size()))
-            source = ModuleTypes::humanise (variants[s->getSelectedVariant()]).replace (" Amp", "") + String (CharPointer_UTF8 (" \xc2\xb7 ")) + source;
-    }
-    drawFittedLine (g, source, inner.removeFromTop (22.0f), Justification::centred, Theme::font (15.0f, false).boldened(),
-                    (linked ? Theme::warn.withAlpha (0.85f) : Theme::dim2).withMultipliedAlpha (a));
-    inner.removeFromTop (8.0f);
 
     // pills: footswitch number | SC | 1X
     struct Pill { String text; Colour fill, ink; float w; };
@@ -164,6 +179,21 @@ void GridView::paintBigTile (Graphics& g, SlotProcessor* s, Rectangle<float> r, 
         pills.push_back ({ "SC", Theme::accent.withAlpha (0.18f), Theme::accentInk, 38.0f });
     if (s->isShared())
         pills.push_back ({ "1X", Theme::shared.withAlpha (0.20f), Theme::shared, 38.0f });
+
+    // title and plugin name at fixed sizes, each on up to two lines in the space above the pills
+    const String title = s->isPlaceholder() ? "NOT LOADED" : spec.title();
+    const String source = tileSource (engine, s);
+    const bool linked = engine.linkedAmpOf (s) != nullptr;
+    const auto titleFont = Theme::font (20.0f, true), sourceFont = Theme::font (15.0f, false).boldened();
+    constexpr float titleH = 24.0f, sourceH = 19.0f;
+    int titleLines = 1, sourceLines = 1;
+    fitTileLines (title, titleFont, titleH, source, sourceFont, sourceH, inner.getWidth(), inner.getHeight() - (pills.empty() ? 0.0f : 34.0f),
+                  titleLines, sourceLines);
+    inner.removeFromTop (drawWrappedLines (g, title, inner, Justification::centredTop, titleFont,
+                                           (s->isPlaceholder() ? Theme::danger : Theme::text).withMultipliedAlpha (a), titleLines, titleH));
+    inner.removeFromTop (drawWrappedLines (g, source, inner, Justification::centredTop, sourceFont,
+                                           (linked ? Theme::warn.withAlpha (0.85f) : Theme::dim2).withMultipliedAlpha (a), sourceLines, sourceH));
+    inner.removeFromTop (8.0f);
     if (! pills.empty())
     {
         float total = 6.0f * (float) (pills.size() - 1);
@@ -210,7 +240,33 @@ void GridView::paintTile (Graphics& g, SlotProcessor* s, Rectangle<float> r, flo
     }
 
     auto inner = r.reduced (10.0f, 10.0f);
-    const float iconSize = jmin (84.0f, inner.getWidth() - 40.0f, inner.getHeight() - 52.0f);
+
+    // title and plugin name at fixed sizes, wrapping onto a second line when too wide: the icon gives up height for
+    // them (down to 48 px) before a line is dropped
+    const String title = s->isPlaceholder() ? "NOT LOADED" : spec.title();
+    const String source = tileSource (engine, s);
+    const bool linked = engine.linkedAmpOf (s) != nullptr;
+    const auto titleFont = Theme::font (19.0f, true), sourceFont = Theme::font (15.0f, false).boldened();
+    constexpr float titleH = 22.0f, sourceH = 18.0f, minIcon = 48.0f;
+    int titleLines = 1, sourceLines = 1;
+    float textW = inner.getWidth(), iconSize = 0.0f;
+    auto layoutText = [&]
+    {
+        fitTileLines (title, titleFont, titleH, source, sourceFont, sourceH, textW, inner.getHeight() - 6.0f - minIcon,
+                      titleLines, sourceLines);
+        const float textH = (float) titleLines * titleH + (float) sourceLines * sourceH;
+        iconSize = jmax (minIcon, jmin (84.0f, inner.getWidth() - 40.0f, inner.getHeight() - 6.0f - textH));
+    };
+    layoutText();
+
+    // the badges (stomp number, SC, 1X) run down the right edge under the LED: text that reaches them keeps clear
+    const int numBadges = (engine.stompIndexOf (s) >= 0 ? 1 : 0) + (engine.countSceneValues (s) > 0 ? 1 : 0) + (s->isShared() ? 1 : 0);
+    const float badgesBottom = r.getY() + 38.0f + 24.0f * (float) numBadges;
+    if (numBadges > 0 && badgesBottom > inner.getY() + iconSize + 6.0f)
+    {
+        textW = inner.getWidth() - 34.0f;
+        layoutText();
+    }
     auto top = inner.removeFromTop (iconSize);
 
     Blocks::drawTypeTile (g, top.removeFromLeft (iconSize), spec, 18.0f, a);
@@ -256,20 +312,11 @@ void GridView::paintTile (Graphics& g, SlotProcessor* s, Rectangle<float> r, flo
     }
 
     inner.removeFromTop (6.0f);
-    const auto title = s->isPlaceholder() ? "NOT LOADED" : spec.title();
-    drawFittedLine (g, title, inner.removeFromTop (24.0f), Justification::centredLeft, Theme::font (19.0f, true),
-                    (s->isPlaceholder() ? Theme::danger : Theme::text).withMultipliedAlpha (a));
-
-    String source = spec.sourceName();
-    const bool linked = engine.linkedAmpOf (s) != nullptr;
-    if (spec.role == ModuleRole::amp || linked)
-    {
-        const auto variants = s->getVariants().isEmpty() && linked ? engine.linkedAmpOf (s)->getVariants() : s->getVariants();
-        if (isPositiveAndBelow (s->getSelectedVariant(), variants.size()))
-            source = ModuleTypes::humanise (variants[s->getSelectedVariant()]).replace (" Amp", "") + String (CharPointer_UTF8 (" \xc2\xb7 ")) + source;
-    }
-    drawFittedLine (g, source, inner.removeFromTop (19.0f), Justification::centredLeft, Theme::font (15.0f, false).boldened(),
-                    (linked ? Theme::warn.withAlpha (0.85f) : Theme::dim2).withMultipliedAlpha (a));
+    inner = inner.withWidth (textW);
+    inner.removeFromTop (drawWrappedLines (g, title, inner, Justification::topLeft, titleFont,
+                                           (s->isPlaceholder() ? Theme::danger : Theme::text).withMultipliedAlpha (a), titleLines, titleH));
+    drawWrappedLines (g, source, inner, Justification::topLeft, sourceFont,
+                      (linked ? Theme::warn.withAlpha (0.85f) : Theme::dim2).withMultipliedAlpha (a), sourceLines, sourceH);
 }
 
 void GridView::paint (Graphics& g)

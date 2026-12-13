@@ -120,10 +120,11 @@ namespace ModuleTypes
 
     String shortPluginName (const String& pluginName)
     {
+        // "Archetype Plini X" / "Archetype: Plini X" -> "Plini X"
         auto n = pluginName.trim();
-        if (n.startsWithIgnoreCase ("Archetype "))
-            n = n.substring (10);
-        return n;
+        if (n.startsWithIgnoreCase ("Archetype") && n.length() > 9 && (n[9] == ' ' || n[9] == ':'))
+            n = n.substring (9).trimCharactersAtStart (": ");
+        return n.isNotEmpty() ? n : pluginName.trim();
     }
 
     int ampVariantRank (const String& variantTag)

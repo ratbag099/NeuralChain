@@ -36,6 +36,12 @@ public:
 private:
     void timerCallback() override;
 
+    /** A name wider than its row scrolls like a ticker: 1 s still at the start, glides to the end, 1 s still, glides
+        back - over and over. The font is never shrunk. */
+    Rectangle<float> nameRowArea() const;
+    float nameOverflow() const;
+    void stepTicker();
+
     ChainEngine& engine;
     BarButton menuButton { {} }, prevButton { {} }, nextButton { {} };
     BarButton clickButton { "CLICK 120", true }, clickMenuButton { {} };   // metronome start / stop + its settings
@@ -45,6 +51,11 @@ private:
     bool edited = false;
     float meter[2] = { 0.0f, 0.0f };
     float cpu = 0.0f;
+
+    float nameWidth = 0.0f;           // the name at its display size
+    float tickerOffset = 0.0f;        // how far the name is scrolled left
+    double tickerStartMs = 0.0;       // when the current cycle began (a new name starts from the left)
+    VBlankAttachment tickerVBlank { this, [this] { stepTicker(); } };
 };
 
 /** One of the six footswitches, mirroring the hardware (tap / hold work the same on screen). */

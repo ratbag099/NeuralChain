@@ -1,4 +1,4 @@
-# NeuralChain (v0.15.0)
+# NeuralChain (v0.16.0)
 
 A Windows host for Neural DSP plugins that splits them into their parts - pre-effect pedals, amp, cab, EQ and
 post-effect pedals - so you can mix and match parts from different plugins, plus built-in NAM capture and IR cab
@@ -7,11 +7,28 @@ and presets on six footswitches (made for the Blackstar Live Logic), a tuner, me
 TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
 
+## New in 0.16
+
+- **Text is never squeezed or shrunk** in the preset name (header), the footswitches and the grid blocks. A long
+  preset name scrolls like a ticker (1 s still at each end, then glides to the other end, over and over). Footswitch
+  text stays on one line and ends in "..." when too long. A long block or plugin name wraps onto a second line (a
+  small block's icon gets smaller to make room).
+- **LOOPER switch 1 hold is "TO FILE"** (records the output to a WAV; "END FILE" with the time while it runs), so it no
+  longer reads like the tap's REC.
+- **Main menu in groups**: PRESET (save / rename / save as / new / revert / A-B, import, chain), PLAY (tuner, stage,
+  setlists, tempo, looper, sound) and SETUP (drawers, sound, plugins, app), each group under a caption and a divider,
+  with shorter labels.
+
+- **Block editor for touch** (tap a block): a row of big block cards on top (tap = edit that block, its LED = on /
+  off), a big ON / OFF footswitch, big knobs five to a page with ‹ › to page (the block's in / out gain are the last
+  two), amp channels and cabs as big buttons, and the block's actions in one bar at the bottom.
+- **Shorter plugin names**: "Archetype" is left out wherever a block shows its plugin ("Plini X").
+
 ## New in 0.15
 
 - **Footswitch holds are the same in every mode**, on screen and on the controller: hold 3 = click (metronome on /
   off), hold 4 = tuner, hold 5 = previous mode, hold 6 = next mode.
-- **New LOOPER layout**: 1 = REC / PLAY / DUB (hold: record the output), 2 = STOP (hold: clear), 3 = SAVE LOOP,
+- **New LOOPER layout**: 1 = REC / PLAY / DUB (hold: TO FILE - records the output to a WAV), 2 = STOP (hold: clear), 3 = SAVE LOOP,
   4 = MUTE, 5 = UNDO, 6 = REDO (plus the holds above on 3-6). The looper panel is in the menu (Looper).
 - **Scene menu**: tap the scene name in the toolbar to rename / copy the current scene.
 - **REMOVE LANE** next to the parallel lane's title: closes an empty lane, or (after asking) removes the lane's blocks.
@@ -213,7 +230,7 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
   (changeable), LOAD LOOP, loop level. It runs on the master output, so it takes no block and keeps playing while
   you change presets. Free length up to 90 s (kept in samples, so locking it to bars can come later). Long-press a
   switch in LOOPER mode for the looper panel.
-- **Recording**: RECORD (hold switch 1 in LOOPER mode, or the looper panel) records what you hear (with the loop, without
+- **Recording**: TO FILE (hold switch 1 in LOOPER mode, or the looper panel) records what you hear (with the loop, without
   the click) to a 24-bit WAV in `Documents\NeuralChain Recordings`.
 - **Spillover** (AUDIO, on by default, needs gapless): on a preset change the old preset stops getting the guitar but
   its delay / reverb tails ring out (released when quiet, at most 10 s).
@@ -321,7 +338,7 @@ Six footswitches, the same on screen and on the Live Logic (tap = press and rele
 | SCENES  | scene A | B | C | D | E | F |
 | STOMPS  | stomp 1 | 2 | 3 | 4 | 5 | 6 |
 | PRESETS | preset A | B | C | D | bank - | bank + |
-| LOOPER  | rec / play / dub (hold: record output) | stop (hold: clear) | save loop | mute loop | undo | redo |
+| LOOPER  | rec / play / dub (hold: to file - records the output) | stop (hold: clear) | save loop | mute loop | undo | redo |
 | SETLIST | song preset 1 | 2 | 3 | 4 | previous song | next song |
 | **hold** (every mode) | | | click on / off | tuner | previous mode | next mode |
 
@@ -336,7 +353,7 @@ Six footswitches, the same on screen and on the Live Logic (tap = press and rele
 - **Tuner**: hold switch 4, press T or use the menu. The output is muted while it is open; any switch closes it.
 - **Tempo / metronome**: CLICK in the footer (settings: the button next to it, with TAP), or let the Live Logic's MIDI
   clock set the tempo - delays and modulation in the plugins and the metronome follow it.
-- **Looper**: the fourth footswitch mode (REC/PLAY/DUB, STOP, SAVE LOOP, MUTE, UNDO, REDO; hold 1 = record the output, hold 2 = clear).
+- **Looper**: the fourth footswitch mode (REC/PLAY/DUB, STOP, SAVE LOOP, MUTE, UNDO, REDO; hold 1 = to file (records the output), hold 2 = clear).
 
 ### Blackstar Live Logic setup
 

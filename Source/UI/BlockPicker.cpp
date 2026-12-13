@@ -223,7 +223,7 @@ void BlockPicker::rebuildCards()
         card->title = e.spec.title();
         if (e.spec.role == ModuleRole::amp && e.variants.size() > 0)
             card->title = e.variants.joinIntoString (dot);
-        card->source = e.spec.plugin.name;
+        card->source = e.spec.sourceName();
 
         switch (e.spec.role)
         {

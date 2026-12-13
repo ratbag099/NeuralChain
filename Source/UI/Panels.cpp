@@ -289,7 +289,7 @@ void ModuleParamsPanel::paint (Graphics& g)
     }
 
     const auto& spec = slot->getSpec();
-    g.drawText (spec.title() + "  -  " + spec.plugin.name, 0, 0, getWidth() - 580, 50, Justification::centredLeft, true);
+    g.drawText (spec.title() + "  -  " + spec.sourceName(), 0, 0, getWidth() - 580, 50, Justification::centredLeft, true);
 }
 
 //==============================================================================

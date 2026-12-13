@@ -39,6 +39,9 @@ std::vector<MainMenuPanel::Placed> MainMenuPanel::layout() const
             const auto& it = items[i];
             if (it.isHeader)
             {
+                // a group caption: below the first group a divider line and some air above it
+                if (i > 0)
+                    y += captionGap;
                 out.push_back ({ { x, y + 4, colW, 24 }, &it });
                 y += 30;
             }
@@ -101,7 +104,13 @@ void MainMenuPanel::paint (Graphics& g)
 
         if (it.isHeader)
         {
-            drawFittedLine (g, it.text, a, Justification::centredLeft, Theme::font (15.0f, true).withExtraKerningFactor (0.14f), Theme::dim);
+            if (a.getY() > (float) (top + 34 + 4))   // not the first item of its column: a divider above the group
+            {
+                g.setColour (Theme::outline);
+                g.fillRect (a.getX(), a.getY() - (float) captionGap * 0.5f - 2.0f, a.getWidth(), 1.0f);
+            }
+            drawFittedLine (g, it.text, a.withTrimmedLeft (4.0f), Justification::centredLeft,
+                            Theme::font (14.0f, true).withExtraKerningFactor (0.14f), Theme::accent.withAlpha (0.85f));
             continue;
         }
 

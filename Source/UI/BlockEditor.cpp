@@ -15,8 +15,9 @@ namespace
 BlockEditor::BlockEditor (ChainEngine& e) : engine (e)
 {
     backButton.setIcon (Icons::back);
-    powerButton.setIcon (Icons::power);
     backButton.setFontSize (18.0f);
+    prevPage.setIcon (Icons::left);
+    nextPage.setIcon (Icons::right);
 
     backButton.onClick = [this] { if (onClose) onClose(); };
     swapButton.onClick = [this] { if (slot != nullptr && onSwap) onSwap (slot); };
@@ -29,16 +30,22 @@ BlockEditor::BlockEditor (ChainEngine& e) : engine (e)
     };
     allButton.onClick = [this] { if (slot != nullptr && onAllParameters) onAllParameters (slot); };
     stompButton.onClick = [this] { if (slot != nullptr && onStompMenu) onStompMenu (slot); };
-    powerButton.onClick = [this] { if (slot != nullptr) engine.setEngaged (slot, powerButton.getToggleState()); };
+    prevPage.onClick = [this] { setPage (page - 1); };
+    nextPage.onClick = [this] { setPage (page + 1); };
 
-    for (auto* b : { &backButton, &swapButton, &windowButton, &allButton, &powerButton, &stompButton })
+    for (auto* b : { &backButton, &swapButton, &windowButton, &allButton, &stompButton })
+    {
+        b->setFontSize (17.0f);
         addAndMakeVisible (*b);
+    }
+    addChildComponent (prevPage);
+    addChildComponent (nextPage);
 
     linkButton.setFontSize (15.0f);
     linkButton.onClick = [this] { engine.setRigLinked (linkButton.getToggleState()); };
     addChildComponent (linkButton);
 
-    channels.setFontSize (17.0f);
+    channels.setFontSize (19.0f);
     channels.onChange = [this] (int i)
     {
         if (slot == nullptr) return;
@@ -49,14 +56,9 @@ BlockEditor::BlockEditor (ChainEngine& e) : engine (e)
     };
     addChildComponent (channels);
 
-    scope.setFontSize (15.0f);
+    scope.setFontSize (16.0f);
     scope.onChange = [this] (int i) { engine.setEditScope (i == 0 ? ChainEngine::EditScope::thisScene : ChainEngine::EditScope::allScenes); };
     addAndMakeVisible (scope);
-
-    knobView.setViewedComponent (&knobHolder, false);
-    knobView.setScrollBarsShown (true, false);
-    knobView.setScrollOnDragMode (Viewport::ScrollOnDragMode::all);
-    addAndMakeVisible (knobView);
 
     engine.addChangeListener (this);
     startTimerHz (10);
@@ -69,6 +71,8 @@ BlockEditor::~BlockEditor()
 
 void BlockEditor::setSlot (SlotProcessor* s)
 {
+    if (s != slot)
+        page = 0;
     slot = s;
     rebuild();
 }
@@ -83,11 +87,28 @@ std::vector<SlotProcessor*> BlockEditor::rowBlocks() const
     return out;
 }
 
+int BlockEditor::numPages() const
+{
+    return jmax (1, (knobs.size() + knobsPerPage - 1) / knobsPerPage);
+}
+
+void BlockEditor::setPage (int p)
+{
+    const int n = numPages();
+    page = (p % n + n) % n;   // wraps round
+    resized();
+    repaint();
+}
+
+Rectangle<float> BlockEditor::chipLedArea (Rectangle<int> chip)
+{
+    // the top-right corner of a chip: tap = block on / off
+    return chip.toFloat().removeFromTop (44.0f).removeFromRight (52.0f);
+}
+
 void BlockEditor::rebuild()
 {
     knobs.clear();
-    inGain.reset();
-    outGain.reset();
 
     if (slot == nullptr)
         return;
@@ -95,39 +116,37 @@ void BlockEditor::rebuild()
     const auto& spec = slot->getSpec();
     const auto colour = Blocks::colour (spec);
 
+    auto bigKnob = [] (KnobComponent::Config cfg)
+    {
+        cfg.labelBelow = true;
+        cfg.valueBelow = true;
+        cfg.labelSize = 18.0f;
+        cfg.valueSize = 22.0f;
+        cfg.labelColour = Theme::dim2;
+        return cfg;
+    };
+
     for (auto& c : slot->getControls())
     {
         KnobComponent::Config cfg;
         cfg.ringColour = colour;
-        cfg.labelBelow = true;
-        cfg.valueBelow = true;
-        cfg.labelSize = 16.0f;
-        cfg.valueSize = 23.0f;
-        cfg.labelColour = Theme::dim2;
-        knobHolder.addAndMakeVisible (knobs.add (makeControlKnob (engine, slot, c, cfg).release()));
+        addChildComponent (knobs.add (makeControlKnob (engine, slot, c, bigKnob (cfg)).release()));
     }
 
-    auto gainKnob = [this] (const String& name, bool input)
+    // the block's own in / out gain: the last two knobs
+    for (const bool input : { true, false })
     {
         KnobComponent::Config cfg;
-        cfg.name = name;
+        cfg.name = input ? "Block in" : "Block out";
         cfg.min = -24.0; cfg.max = 24.0; cfg.defaultValue = 0.0; cfg.interval = 0.1;
         auto* s = slot;
         cfg.get = [s, input] { return (double) (input ? s->getInputGainDb() : s->getOutputGainDb()); };
         cfg.set = [this, s, input] (double v) { engine.setBlockGainDb (s, input, (float) v); };
         cfg.commit = [this, set = cfg.set] (double v) { set (v); engine.markDirty(); };
         cfg.textFor = [] (double v) { return (v > 0.0 ? "+" : "") + String (v, 1) + " dB"; };
-        cfg.labelRight = true;
-        cfg.labelSize = 13.0f;
-        cfg.valueSize = 18.0f;
         cfg.ringColour = Theme::accent;
-        auto k = std::make_unique<KnobComponent> (cfg);
-        addAndMakeVisible (*k);
-        return k;
-    };
-
-    inGain = gainKnob ("Block in", true);
-    outGain = gainKnob ("Block out", false);
+        addChildComponent (knobs.add (new KnobComponent (bigKnob (cfg))));
+    }
 
     // amp channels / EQ curves / cabs
     StringArray items;
@@ -169,6 +188,8 @@ void BlockEditor::rebuild()
         windowButton.setEnabled (slot->getInner() != nullptr && slot->getInner()->hasEditor());
     }
 
+    shownOn = slot->isEngaged();
+    page = jlimit (0, numPages() - 1, page);
     resized();
     repaint();
 }
@@ -184,6 +205,7 @@ void BlockEditor::changeListenerCallback (ChangeBroadcaster*)
 
     scope.setSelected (engine.getEditScope() == ChainEngine::EditScope::thisScene ? 0 : 1);
     linkButton.setToggleState (engine.isRigLinked(), dontSendNotification);
+    resized();   // blocks may have been added / moved in the row
     repaint();
 }
 
@@ -205,81 +227,118 @@ void BlockEditor::timerCallback()
     }
 
     for (auto* k : knobs)
-        k->refresh();
-    if (inGain) inGain->refresh();
-    if (outGain) outGain->refresh();
+        if (k->isVisible())
+            k->refresh();
 
-    powerButton.setToggleState (slot->isEngaged(), dontSendNotification);
+    if (slot->isEngaged() != shownOn)
+    {
+        shownOn = slot->isEngaged();
+        repaint (leftArea);
+    }
+
+    // the row from the engine (a block may have gone since the last layout), then its LEDs (footswitches, MIDI and
+    // scenes switch blocks too)
+    const auto blocks = rowBlocks();
+    bool same = blocks.size() == chips.size();
+    for (size_t i = 0; same && i < blocks.size(); ++i)
+        same = blocks[i] == chips[i].first;
+    if (! same)
+    {
+        resized();
+        repaint (stripArea);
+    }
+
+    std::vector<bool> leds;
+    for (auto* b : blocks)
+        leds.push_back (b->isEngaged());
+    if (leds != shownLeds)
+    {
+        shownLeds = leds;
+        repaint (stripArea);
+    }
+
     const int sw = engine.stompIndexOf (slot);
     const auto st = sw >= 0 ? "STOMP " + String (sw + 1) : String ("NO STOMP");
     if (stompButton.getButtonText() != st)
         stompButton.setButtonText (st);
-    repaint (cpuArea);
+    repaint (leftArea.withTrimmedTop (leftArea.getHeight() - 24));   // CPU
 }
 
 void BlockEditor::resized()
 {
     auto r = getLocalBounds().reduced (16, 12);
 
-    auto title = r.removeFromTop (60);
-    backButton.setBounds (title.removeFromLeft (128).withSizeKeepingCentre (128, 56));
-    title.removeFromLeft (14);
-    powerButton.setBounds (title.removeFromRight (68).withSizeKeepingCentre (68, 56));
-    title.removeFromRight (10);
-    allButton.setBounds (title.removeFromRight (140).withSizeKeepingCentre (140, 56));
-    title.removeFromRight (10);
-    windowButton.setBounds (title.removeFromRight (176).withSizeKeepingCentre (176, 56));
-    title.removeFromRight (10);
-    swapButton.setBounds (title.removeFromRight (148).withSizeKeepingCentre (148, 56));
-    title.removeFromRight (14);
-    titleArea = title;
-
-    r.removeFromTop (10);
-    miniArea = r.removeFromTop (52);
-    miniItems.clear();
+    // top: BACK and the row's blocks
+    auto top = r.removeFromTop (88);
+    backButton.setBounds (top.removeFromLeft (112));
+    top.removeFromLeft (12);
+    stripArea = top;
+    chips.clear();
     {
-        auto blocks = rowBlocks();
-        auto m = miniArea;
-        const int w = blocks.empty() ? 0 : jmin (170, (m.getWidth() - 8 * ((int) blocks.size() - 1)) / (int) blocks.size());
+        const auto blocks = rowBlocks();
+        const int n = (int) blocks.size();
+        const int w = n == 0 ? 0 : jmin (150, (top.getWidth() - 8 * (n - 1)) / n);
         for (auto* b : blocks)
         {
-            miniItems.push_back ({ b, m.removeFromLeft (w) });
-            m.removeFromLeft (8);
+            chips.push_back ({ b, top.removeFromLeft (w) });
+            top.removeFromLeft (8);
         }
     }
 
+    // bottom: the block's actions and the knob scope
     r.removeFromTop (10);
-    if (hasChannels)
+    auto bar = r.removeFromBottom (54);
+    r.removeFromBottom (10);
+    scope.setBounds (bar.removeFromRight (290));
+    bar.removeFromRight (12);
+    auto place = [&bar] (Component& c, int w)
     {
-        channelArea = r.removeFromTop (50);
-        channels.setBounds (channelArea);
-        r.removeFromTop (8);
+        if (! c.isVisible())
+            return;
+        c.setBounds (bar.removeFromLeft (jmin (w, bar.getWidth())));
+        bar.removeFromLeft (10);
+    };
+    place (swapButton, 156);
+    place (windowButton, 180);
+    place (allButton, 148);
+    place (stompButton, 134);
+    place (linkButton, 180);
+
+    // the panel: footswitch and name on the left, channels and a page of knobs on the right
+    panelArea = r;
+    auto p = r.reduced (16, 12);
+    leftArea = p.removeFromLeft (220);
+    p.removeFromLeft (16);
+    footswitchArea = Rectangle<float> (96.0f, 96.0f).withCentre ({ (float) leftArea.getCentreX(), (float) leftArea.getY() + 50.0f });
+
+    const int pages = numPages();
+    auto pager = p.removeFromRight (76);
+    p.removeFromRight (8);
+    prevPage.setVisible (pages > 1);
+    nextPage.setVisible (pages > 1);
+    {
+        auto col = pager.withSizeKeepingCentre (76, 64 + 36 + 64);
+        prevPage.setBounds (col.removeFromTop (64));
+        pageLabelArea = col.removeFromTop (36);
+        nextPage.setBounds (col);
     }
 
-    auto bottom = r.removeFromBottom (52);
-    r.removeFromBottom (8);
+    if (hasChannels)
+    {
+        channels.setBounds (p.removeFromTop (56));
+        p.removeFromTop (8);
+    }
 
-    if (inGain) inGain->setBounds (bottom.removeFromLeft (180));
-    bottom.removeFromLeft (8);
-    if (outGain) outGain->setBounds (bottom.removeFromLeft (186));
-    bottom.removeFromLeft (14);
-    scope.setBounds (bottom.removeFromLeft (340));
-    bottom.removeFromLeft (14);
-    stompButton.setBounds (bottom.removeFromLeft (150));
-    bottom.removeFromLeft (10);
-    if (linkButton.isVisible() || (slot != nullptr && ModuleTypes::isCore (slot->getSpec().role)))
-        linkButton.setBounds (bottom.removeFromLeft (jmin (176, bottom.getWidth() - 90)));
-    cpuArea = bottom.withTrimmedLeft (8);
-
-    knobView.setBounds (r);
-    const int cols = 7;
-    const int cellW = (r.getWidth() - 14) / cols;
-    const int cellH = jmin (196, jmax (150, r.getHeight()));
-    const int rows = (knobs.size() + cols - 1) / cols;
-    knobHolder.setSize (r.getWidth() - 14, jmax (1, rows) * cellH);
-
+    const int cellW = p.getWidth() / knobsPerPage;
+    const int cellH = jmin (p.getHeight(), 196);
     for (int i = 0; i < knobs.size(); ++i)
-        knobs[i]->setBounds (Rectangle<int> ((i % cols) * cellW, (i / cols) * cellH, cellW, cellH).reduced (8, 4));
+    {
+        const int j = i - page * knobsPerPage;
+        const bool shown = j >= 0 && j < knobsPerPage;
+        knobs[i]->setVisible (shown);
+        if (shown)
+            knobs[i]->setBounds (Rectangle<int> (p.getX() + j * cellW, p.getY() + (p.getHeight() - cellH) / 2, cellW, cellH).reduced (6, 0));
+    }
 }
 
 void BlockEditor::paint (Graphics& g)
@@ -289,11 +348,62 @@ void BlockEditor::paint (Graphics& g)
     if (slot == nullptr)
         return;
 
-    const auto& spec = slot->getSpec();
-    auto t = titleArea.toFloat();
-    Blocks::drawTypeTile (g, t.removeFromLeft (56.0f).withSizeKeepingCentre (56.0f, 56.0f), spec, 16.0f);
-    t.removeFromLeft (14.0f);
+    // --- the row: a chip per block (colour strip, LED, name, plugin / channel)
+    for (auto& [s, r] : chips)
+    {
+        if (! engine.contains (s))
+            continue;   // removed since the last layout (the timer lays the row out again)
+        auto rf = r.toFloat();
+        const bool sel = s == slot, on = s->isEngaged();
+        g.setColour (sel ? Theme::accent.withAlpha (0.10f) : Theme::card);
+        g.fillRoundedRectangle (rf, 16.0f);
+        g.setColour (sel ? Theme::accent : Theme::outline2);
+        g.drawRoundedRectangle (rf.reduced (sel ? 1.5f : 0.75f), 16.0f, sel ? 3.0f : 1.5f);
 
+        auto led = chipLedArea (r);
+        g.setColour (Theme::divider);
+        g.drawLine (led.getX(), led.getY() + 6.0f, led.getX(), led.getBottom());
+        g.drawLine (led.getX(), led.getBottom(), led.getRight() - 6.0f, led.getBottom());
+        auto dot = led.withSizeKeepingCentre (30.0f, 30.0f);
+        g.setColour (on ? Theme::led : Theme::outline2);
+        g.drawEllipse (dot.reduced (1.5f), 3.0f);
+        g.setColour (on ? Theme::led : Theme::ledOff);
+        g.fillEllipse (dot.withSizeKeepingCentre (12.0f, 12.0f));
+
+        auto inner = rf.reduced (10.0f, 0.0f);
+        auto stripe = inner.removeFromTop (44.0f).withTrimmedRight (56.0f);
+        g.setColour (Blocks::colour (s->getSpec()).withMultipliedAlpha (on ? 1.0f : 0.5f));
+        g.fillRoundedRectangle (stripe.withSizeKeepingCentre (stripe.getWidth(), 6.0f).withWidth (jmin (40.0f, stripe.getWidth())), 3.0f);
+
+        String sub = s->getSpec().sourceName();
+        if (s->getSpec().role == ModuleRole::amp)
+        {
+            const auto v = s->getVariants();
+            if (isPositiveAndBelow (s->getSelectedVariant(), v.size()))
+                sub = channelTitle (v[s->getSelectedVariant()]);
+        }
+        drawWrappedLines (g, s->getSpec().title(), inner.removeFromTop (22.0f), Justification::centredLeft,
+                          Theme::font (18.0f, true), on ? Theme::text : Theme::dim, 1, 22.0f);
+        drawWrappedLines (g, sub, inner.removeFromTop (19.0f), Justification::centredLeft,
+                          Theme::font (15.0f, false).boldened(), Theme::dim2, 1, 19.0f);
+    }
+
+    // --- the panel
+    g.setColour (Theme::panel);
+    g.fillRoundedRectangle (panelArea.toFloat(), 20.0f);
+    g.setColour (Theme::outline);
+    g.drawRoundedRectangle (panelArea.toFloat().reduced (0.75f), 20.0f, 1.5f);
+    g.setColour (Theme::divider);
+    g.fillRect (Rectangle<float> ((float) leftArea.getRight() + 7.0f, (float) leftArea.getY() + 4.0f, 1.0f, (float) leftArea.getHeight() - 8.0f));
+
+    // the footswitch: tap = block on / off
+    const bool on = slot->isEngaged();
+    g.setColour (on ? Theme::led : Theme::outline2);
+    g.drawEllipse (footswitchArea.reduced (4.5f), 9.0f);
+    drawFittedLine (g, on ? "ON" : "OFF", footswitchArea, Justification::centred, Theme::font (24.0f, true),
+                    on ? Theme::led : Theme::dim);
+
+    const auto& spec = slot->getSpec();
     String title = spec.title();
     if (spec.role == ModuleRole::amp)
     {
@@ -304,12 +414,13 @@ void BlockEditor::paint (Graphics& g)
     if (slot->isPlaceholder())
         title = "NOT LOADED: " + spec.title();
 
-    drawFittedLine (g, title, t.removeFromTop (36.0f).translated (0.0f, -2.0f), Justification::bottomLeft, Theme::display (32.0f),
-                    slot->isPlaceholder() ? Theme::danger : Theme::text);
+    auto left = leftArea.toFloat().withTrimmedTop (footswitchArea.getBottom() - (float) leftArea.getY() + 8.0f);
+    left.removeFromTop (drawWrappedLines (g, title, left, Justification::topLeft, Theme::font (22.0f, true),
+                                          slot->isPlaceholder() ? Theme::danger : Theme::text, 1, 28.0f));
 
-    String sub = spec.plugin.name + dot + ModuleTypes::roleTitle (spec.role);
+    String sub = spec.sourceName() + dot + ModuleTypes::roleTitle (spec.role);
     if (auto* n = dynamic_cast<NativeBlock*> (slot->getInner()))
-        sub = spec.plugin.name + dot + n->getStatus();
+        sub = spec.sourceName() + dot + n->getStatus();
     if (const int n = engine.countSceneValues (slot); n > 0)
         sub << dot << n << (n == 1 ? " value" : " values") << " per scene";
     if (auto* amp = engine.linkedAmpOf (slot))
@@ -323,53 +434,63 @@ void BlockEditor::paint (Graphics& g)
         // the blocks that run in one plugin instance with this one
         auto* root = slot->isGuest() ? slot->getHost() : slot;
         StringArray others;
-        for (auto* m : { root })
-            if (m != slot) others.add (m->getSpec().title());
+        if (root != slot) others.add (root->getSpec().title());
         for (auto* g2 : root->getGuests())
             if (g2 != slot) others.add (g2->getSpec().title());
         sub << dot << "one instance with " << others.joinIntoString (", ");
     }
-    drawFittedLine (g, sub, t, Justification::topLeft, Theme::font (16.0f, true), slot->isShared() ? Theme::shared : Theme::dim2);
+    auto cpuRow = left.removeFromBottom (22.0f);
+    drawWrappedLines (g, sub, left, Justification::topLeft, Theme::font (15.0f, true), slot->isShared() ? Theme::shared : Theme::dim2,
+                      jmax (1, (int) (left.getHeight() / 19.0f)), 19.0f);
 
-    // mini chain
-    for (auto& [s, r] : miniItems)
-    {
-        auto rf = r.toFloat();
-        const bool sel = s == slot;
-        g.setColour (sel ? Theme::accent.withAlpha (0.10f) : Theme::card);
-        g.fillRoundedRectangle (rf, 14.0f);
-        g.setColour (sel ? Theme::accent : Theme::outline2);
-        g.drawRoundedRectangle (rf.reduced (sel ? 1.5f : 0.5f), 14.0f, sel ? 3.0f : 1.0f);
-        auto inner = rf.reduced (8.0f, 7.0f);
-        Blocks::drawTypeTile (g, inner.removeFromLeft (38.0f), s->getSpec(), 11.0f, s->isEngaged() ? 1.0f : 0.5f);
-        inner.removeFromLeft (9.0f);
-        drawFittedLine (g, s->getSpec().title(), inner, Justification::centredLeft, Theme::font (17.0f, true),
-                        s->isEngaged() ? Theme::text : Theme::dim);
-    }
-
-    g.setColour (Theme::dim);
-    g.setFont (Theme::font (15.0f, true));
     String cpu = slot->isProcessing() ? "CPU " + String (slot->getCpuLoad() * 100.0f, 1) + " %" : String ("ASLEEP");
     if (slot->isGuest())
         cpu = "SHARED INSTANCE";
     else if (slot->isShared())
         cpu << " (" << (int) slot->getGuests().size() + 1 << " blocks)";
-    g.drawText (cpu, cpuArea, Justification::centredRight);
+    drawWrappedLines (g, cpu, cpuRow, Justification::centredLeft, Theme::font (14.0f, true), Theme::dim, 1, 22.0f);
 
-    if (knobs.isEmpty())
-        drawFittedLine (g, slot->isPlaceholder() ? slot->getErrorText() : String ("No controls found - use PLUGIN WINDOW"),
-                        knobView.getBounds().toFloat(), Justification::centred, Theme::font (20.0f, true), Theme::dim);
+    if (numPages() > 1)
+        drawFittedLine (g, String (page + 1) + " / " + String (numPages()), pageLabelArea.toFloat(), Justification::centred,
+                        Theme::font (18.0f, true), Theme::dim2);
+
+    if (knobs.size() <= 2)   // only the in / out gain
+    {
+        auto msg = panelArea.toFloat().withTrimmedLeft ((float) (leftArea.getRight() - panelArea.getX()) + 16.0f).removeFromTop (60.0f)
+                       .translated (0.0f, hasChannels ? 76.0f : 12.0f);
+        drawWrappedLines (g, slot->isPlaceholder() ? slot->getErrorText() : String ("No controls found - use PLUGIN WINDOW"),
+                          msg, Justification::centredLeft, Theme::font (18.0f, true), Theme::dim, 2, 24.0f);
+    }
 }
 
 void BlockEditor::mouseUp (const MouseEvent& e)
 {
-    if (! e.mouseWasClicked())
+    if (! e.mouseWasClicked() || slot == nullptr)
         return;
 
-    for (auto& [s, r] : miniItems)
-        if (r.contains (e.getPosition()) && s != slot)
+    const auto pos = e.position;
+
+    if (footswitchArea.expanded (8.0f).contains (pos))
+    {
+        engine.setEngaged (slot, ! slot->isEngaged());
+        repaint();
+        return;
+    }
+
+    for (auto& [s, r] : chips)
+    {
+        if (! r.toFloat().contains (pos) || ! engine.contains (s))
+            continue;
+
+        if (chipLedArea (r).contains (pos))
+        {
+            engine.setEngaged (s, ! s->isEngaged());   // the chip's LED: that block on / off, stay here
+            repaint();
+        }
+        else if (s != slot)
         {
             setSlot (s);
-            return;
         }
+        return;
+    }
 }

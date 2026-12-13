@@ -48,9 +48,60 @@ void HeaderBar::setPreset (const String& loc, const String& n, bool e)
     if (loc == location && n == name && e == edited)
         return;
     location = loc;
-    name = n;
+    if (n != name)
+    {
+        name = n;
+        nameWidth = GlyphArrangement::getStringWidth (Theme::display (81.0f), name);
+        tickerOffset = 0.0f;
+        tickerStartMs = Time::getMillisecondCounterHiRes();
+    }
     edited = e;
     repaint();
+}
+
+Rectangle<float> HeaderBar::nameRowArea() const
+{
+    // the same split as paint(): the BANK · PRESET line, then the name row
+    auto n = nameArea.toFloat();
+    n.removeFromTop (n.getHeight() * 0.5f - 40.0f);
+    return n.removeFromTop (84.0f);
+}
+
+float HeaderBar::nameOverflow() const
+{
+    return nameWidth - nameRowArea().getWidth();
+}
+
+void HeaderBar::stepTicker()
+{
+    const float overflow = nameOverflow();
+    if (overflow <= 0.0f)
+    {
+        if (tickerOffset != 0.0f)
+        {
+            tickerOffset = 0.0f;
+            repaint (nameArea);
+        }
+        return;
+    }
+
+    constexpr double pauseMs = 1000.0, pixelsPerSecond = 70.0;
+    const double travelMs = (double) overflow / pixelsPerSecond * 1000.0;
+    const double cycleMs = 2.0 * (pauseMs + travelMs);
+    const double t = std::fmod (Time::getMillisecondCounterHiRes() - tickerStartMs, cycleMs);
+
+    double frac;
+    if (t < pauseMs)                           frac = 0.0;                                      // still at the start
+    else if (t < pauseMs + travelMs)           frac = (t - pauseMs) / travelMs;                 // to the end
+    else if (t < 2.0 * pauseMs + travelMs)     frac = 1.0;                                      // still at the end
+    else                                       frac = 1.0 - (t - 2.0 * pauseMs - travelMs) / travelMs;   // back
+
+    const float offset = (float) (overflow * jlimit (0.0, 1.0, frac));
+    if (std::abs (offset - tickerOffset) >= 0.25f)
+    {
+        tickerOffset = offset;
+        repaint (nameRowArea().getSmallestIntegerContainer());
+    }
 }
 
 void HeaderBar::syncFromEngine()
@@ -188,13 +239,15 @@ void HeaderBar::paint (Graphics& g)
     }
 
     auto nameRow = n.removeFromTop (84.0f);
-    g.setColour (Theme::text);
-    auto f = Theme::display (81.0f);
-    const float w = GlyphArrangement::getStringWidth (f, name);
-    if (w > nameRow.getWidth())
-        f = f.withHeight (jmax (48.0f, 81.0f * nameRow.getWidth() / w));
-    g.setFont (f);
-    g.drawText (name, nameRow, Justification::centredLeft, true);
+    // always the full size: a name too long for the row scrolls (stepTicker) instead of shrinking
+    {
+        Graphics::ScopedSaveState clip (g);
+        g.reduceClipRegion (nameRow.getSmallestIntegerContainer());
+        g.setColour (Theme::text);
+        g.setFont (Theme::display (81.0f));
+        g.drawText (name, nameRow.withX (nameRow.getX() - tickerOffset).withWidth (jmax (nameRow.getWidth(), nameWidth + 4.0f)),
+                    Justification::centredLeft, false);
+    }
 }
 
 void HeaderBar::mouseUp (const MouseEvent& e)
@@ -250,8 +303,8 @@ void FootswitchButton::paint (Graphics& g)
     drawFittedLine (g, String (index + 1), r.reduced (16.0f, 10.0f).removeFromTop (24.0f), Justification::topLeft,
                     Theme::font (20.0f, true), Theme::dim);
     if (info.hold.isNotEmpty())
-        drawFittedLine (g, info.hold, r.reduced (14.0f, 12.0f).removeFromTop (20.0f).withTrimmedLeft (30.0f), Justification::topRight,
-                        Theme::font (14.0f, true).withExtraKerningFactor (0.05f), Theme::dim);
+        drawWrappedLines (g, info.hold, r.reduced (14.0f, 12.0f).removeFromTop (20.0f).withTrimmedLeft (30.0f), Justification::topRight,
+                          Theme::font (14.0f, true).withExtraKerningFactor (0.05f), Theme::dim, 1, 20.0f);
 
     // the big ring (filled when the switch is on)
     const float ringSize = jmin (78.0f, r.getHeight() * 0.48f);
@@ -261,17 +314,20 @@ void FootswitchButton::paint (Graphics& g)
     if (info.lit)
         g.fillEllipse (ring.withSizeKeepingCentre (ringSize * 0.34f, ringSize * 0.34f));
 
+    // one line each at fixed sizes: too long ends in an ellipsis (never shrunk, squeezed or wrapped)
     auto text = r.withTrimmedTop (30.0f + ringSize + 4.0f).reduced (8.0f, 0.0f).withTrimmedBottom (8.0f);
+    const auto labelInk = info.enabled ? Theme::text : Theme::dim;
     if (info.sub.isNotEmpty())
     {
-        drawFittedLine (g, info.label, text.removeFromTop (text.getHeight() * 0.6f), Justification::centred,
-                        Theme::font (24.0f, true).withExtraKerningFactor (0.02f), info.enabled ? Theme::text : Theme::dim);
-        drawFittedLine (g, info.sub, text, Justification::centredTop, Theme::font (16.0f, true), Theme::dim2);
+        auto label = text.removeFromTop (text.getHeight() * 0.6f);
+        drawWrappedLines (g, info.label, label, Justification::centred, Theme::font (24.0f, true).withExtraKerningFactor (0.02f),
+                          labelInk, 1, label.getHeight());
+        drawWrappedLines (g, info.sub, text, Justification::centredTop, Theme::font (16.0f, true), Theme::dim2, 1, 20.0f);
     }
     else
     {
-        drawFittedLine (g, info.label, text, Justification::centred,
-                        Theme::font (26.0f, true).withExtraKerningFactor (0.02f), info.enabled ? Theme::text : Theme::dim);
+        drawWrappedLines (g, info.label, text, Justification::centred, Theme::font (26.0f, true).withExtraKerningFactor (0.02f),
+                          labelInk, 1, text.getHeight());
     }
 }
 

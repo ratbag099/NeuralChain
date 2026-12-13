@@ -262,6 +262,83 @@ void drawFittedLine (Graphics& g, const String& text, Rectangle<float> r, Justif
     g.drawText (text, r, j, true);
 }
 
+StringArray wrapLines (const String& text, const Font& f, float width, int maxLines)
+{
+    StringArray lines;
+    if (maxLines < 1 || width <= 0.0f || text.trim().isEmpty())
+        return lines;
+
+    auto fits = [&f, width] (const String& s) { return GlyphArrangement::getStringWidth (f, s) <= width; };
+
+    auto words = StringArray::fromTokens (text.trim(), " ", "");
+    words.removeEmptyStrings();
+    String current;
+    int i = 0;
+
+    while (i < words.size() && lines.size() < maxLines)
+    {
+        const auto word = words[i];
+        const auto next = current.isEmpty() ? word : current + " " + word;
+        if (fits (next))
+        {
+            current = next;
+            ++i;
+        }
+        else if (current.isNotEmpty())
+        {
+            lines.add (current);
+            current.clear();
+        }
+        else
+        {
+            // one word wider than the line: break it
+            int n = word.length() - 1;
+            while (n > 1 && ! fits (word.substring (0, n)))
+                --n;
+            lines.add (word.substring (0, n));
+            words.set (i, word.substring (n));
+        }
+    }
+
+    if (current.isNotEmpty())
+        lines.add (current);   // (only reached with a free line left)
+
+    if (i < words.size() && ! lines.isEmpty())
+    {
+        // more text than lines: the last line ends in an ellipsis
+        const String dots = String::fromUTF8 ("\xe2\x80\xa6");
+        auto last = lines[lines.size() - 1];
+        while (last.isNotEmpty() && ! fits (last + dots))
+            last = last.dropLastCharacters (1).trimEnd();
+        lines.set (lines.size() - 1, last + dots);
+    }
+
+    return lines;
+}
+
+float drawWrappedLines (Graphics& g, const String& text, Rectangle<float> r, Justification j, Font f, Colour c, int maxLines,
+                        float lineHeight)
+{
+    if (lineHeight <= 0.0f)
+        lineHeight = f.getHeight() * 1.15f;
+
+    const auto lines = wrapLines (text, f, r.getWidth(), maxLines);
+    const float total = lineHeight * (float) lines.size();
+    float y = j.testFlags (Justification::top)      ? r.getY()
+            : j.testFlags (Justification::bottom)   ? r.getBottom() - total
+                                                    : r.getCentreY() - total * 0.5f;
+    const Justification line (j.getOnlyHorizontalFlags() | Justification::verticallyCentred);
+
+    g.setColour (c);
+    g.setFont (f);
+    for (const auto& l : lines)
+    {
+        g.drawText (l, Rectangle<float> (r.getX(), y, r.getWidth(), lineHeight), line, false);
+        y += lineHeight;
+    }
+    return total;
+}
+
 //==============================================================================
 ConfirmBox::ConfirmBox (const String& t, const String& m, const String& okText, bool danger, std::function<void()> ok)
     : title (t), message (m), onOk (std::move (ok)), okButton (okText, false, danger ? Theme::danger : Theme::accent)
