@@ -22,6 +22,18 @@ namespace
         return s.plugin.fileOrIdentifier;
     }
 
+    /** The plugin's file is not on this computer. A path from another system counts too: "C:\Program Files\..." is not
+        even an absolute path on Linux (a session from Windows on the Steam Deck). Built-in blocks have no file. */
+    bool pluginFileMissing (const PluginDescription& d)
+    {
+        const auto& id = d.fileOrIdentifier;
+        const bool windowsPath = id.length() > 2 && CharacterFunctions::isLetter (id[0]) && id[1] == ':' && (id[2] == '\\' || id[2] == '/');
+        const bool path = windowsPath || id.startsWithChar ('/') || id.startsWithChar ('\\');
+        if (! path)
+            return false;
+        return ! File::isAbsolutePath (id) || ! File (id).exists();
+    }
+
     /** Signal order of pedals inside a Neural DSP plugin (for presets imported from the plugin). */
     int pedalOrder (const ModuleSpec& s)
     {
@@ -776,7 +788,7 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
     };
 
     // A saved preset can reference a plugin that has since been uninstalled: keep a placeholder.
-    if (File::isAbsolutePath (item.spec.plugin.fileOrIdentifier) && ! File (item.spec.plugin.fileOrIdentifier).exists())
+    if (pluginFileMissing (item.spec.plugin))
     {
         notify (item.spec.plugin.name + " is not installed - keeping its block as a placeholder");
         place (adopt (std::make_unique<SlotProcessor> (item.spec, nullptr, "Plugin not found: " + item.spec.plugin.fileOrIdentifier, item.state)));
@@ -2124,8 +2136,7 @@ std::vector<ChainEngine::LoadItem> ChainEngine::itemsFromXml (const XmlElement& 
         item.spec = *spec;
 
         // made on another computer: the same plugin, installed somewhere else here
-        if (relocatePlugin && File::isAbsolutePath (item.spec.plugin.fileOrIdentifier)
-              && ! File (item.spec.plugin.fileOrIdentifier).exists())
+        if (relocatePlugin && pluginFileMissing (item.spec.plugin))
             if (auto here = relocatePlugin (item.spec.plugin))
                 item.spec.plugin = *here;
 
@@ -2417,7 +2428,7 @@ void ChainEngine::startPrefetches (const std::vector<LoadItem>& items)
     {
         if (item.guest || (item.reuse && item.reuse->proc != nullptr) || item.spec.isNative())
             continue;
-        if (File::isAbsolutePath (item.spec.plugin.fileOrIdentifier) && ! File (item.spec.plugin.fileOrIdentifier).exists())
+        if (pluginFileMissing (item.spec.plugin))
             continue;
         if (auto& left = sparesLeft[pluginKey (item.spec)]; left > 0)
         {
@@ -3203,8 +3214,7 @@ void ChainEngine::prepareNext()
     {
         std::map<String, int> need;
         for (auto& item : items)
-            if (! item.guest && ! (File::isAbsolutePath (item.spec.plugin.fileOrIdentifier)
-                                   && ! File (item.spec.plugin.fileOrIdentifier).exists()))
+            if (! item.guest && ! pluginFileMissing (item.spec.plugin))
                 if (++need[pluginKey (item.spec)] > available[pluginKey (item.spec)] && ! missing)
                     missing = item.spec;
         if (missing)
@@ -3214,8 +3224,7 @@ void ChainEngine::prepareNext()
     // plugins kept warm: one spare of each, so no preset waits for a plugin's first instance
     if (! missing)
         for (auto& w : warmPlugins)
-            if (available[pluginKey (w)] == 0 && ! (File::isAbsolutePath (w.plugin.fileOrIdentifier)
-                                                    && ! File (w.plugin.fileOrIdentifier).exists()))
+            if (available[pluginKey (w)] == 0 && ! pluginFileMissing (w.plugin))
             {
                 missing = w;
                 break;

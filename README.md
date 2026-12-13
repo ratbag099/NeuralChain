@@ -18,8 +18,9 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
   presets, setlists and settings with the session's (the old ones are kept in `NeuralChain/backups`). Captures go to
   the NAM / IR folders ("From session") and the presets point at them. Settings that belong to one computer stay
   (audio device, folders, plugin scan, MIDI inputs, touch mode, TONE3000 sign-in).
-- **Presets from another computer find their plugins**: a plugin that is not where the preset says (Windows path on
-  the Steam Deck) is matched by name to the one installed here.
+- **Presets from another computer find their plugins**: a plugin that is not where the preset says (a Windows path
+  on the Steam Deck, which Linux does not even see as a path) is matched by name to the one installed here; if it is
+  not installed, its blocks show as not loaded instead of failing again and again.
 - **Fix: a new block plays only its own section.** A Neural DSP plugin that has only just started can switch its
   other sections back on (a new reverb block played the whole plugin). A block you add (whether its plugin is loaded
   fresh, taken from a spare or split off a shared instance) and every newly started instance now get their isolation
