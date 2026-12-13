@@ -26,6 +26,11 @@ protected:
     void paintCard (Graphics&, Colour accentStrip);
     void paintSplitBadge (Graphics&);
     String sourceText() const;
+    /** Title and plugin lines at the top-left of the card (one line each, "..." when too long). */
+    void paintTitle (Graphics&, const String& title, float width);
+    /** A big ON / OFF button and a big round footswitch. */
+    void paintOnButton (Graphics&, Rectangle<float>);
+    void paintFootswitch (Graphics&, Rectangle<float>, bool withText);
     Colour sourceColour() const;
     /** Switched-off pedals / cab / EQ are drawn faded (the amp keeps full contrast for its controls). */
     void updateDimming()                        { if (! dimExempt) setAlpha (lastOn ? 1.0f : 0.55f); }
@@ -43,10 +48,15 @@ private:
     bool menuShown = false;
 };
 
-/** Flat gear layout of one path, in two tiers that read like text:
-        IN 1 · PRE FX · AMP      [pedal] [pedal] [+]  >  [ amp head                       ]
-        CAB · EQ · POST FX       [cab]  >  [EQ]  >  [pedal] [pedal] [pedal] [+]      OUT 1
-    Lane blocks appear in their column position with a SPLIT badge. */
+/** Every block of one path on one board, in signal order, at touch size; swipe it sideways. Above it an overview bar
+    shows all the gear in its colours and the part on screen: tap or drag it to jump.
+
+        [comp][drive][ amp          ][cab ][ EQ ][delay][rev]          <- overview (the window = what is on screen)
+        [Compressor] > [Overdrive] > [Amp: channels, knobs, ON] > [Cab ‹ 2/4 ›] > [EQ faders] > ... > [+]
+
+    Pedals: their knobs and a big round footswitch. Amp: big channel buttons and all its knobs. Cab: big ‹ › for the
+    plugin's cabs. EQ: wide faders. Tap a card's empty part to open the block editor; long-press for the block menu.
+    Lane blocks appear in their column position with SPLIT before the plugin name. */
 class GearView final : public Component,
                        private ChangeListener,
                        private AsyncUpdater
@@ -67,20 +77,25 @@ public:
     void paint (Graphics&) override;
 
 private:
-    struct Tier final : public Component
+    struct Row final : public Component
     {
         std::vector<Component*> items;      // faces and add tiles, in order
-        std::vector<bool> arrowBefore;
         void paint (Graphics&) override;
     };
 
+    struct Board final : public Viewport
+    {
+        std::function<void()> onMoved;
+        void visibleAreaChanged (const Rectangle<int>&) override   { if (onMoved) onMoved(); }
+    };
+
+    class Overview;
     class AddTile;
 
     void changeListenerCallback (ChangeBroadcaster*) override;
     void handleAsyncUpdate() override     { rebuild(); }
     void rebuild();
     String signature() const;
-    void layoutTier (Tier&, Viewport&, Rectangle<int>);
 
     ChainEngine& engine;
     int path = 0;
@@ -88,9 +103,9 @@ private:
 
     OwnedArray<GearFace> faces;
     OwnedArray<Component> addTiles;
-    Tier tier1, tier2;
-    Viewport view1, view2;
-    String label1 = "PRE FX · AMP", label2 = "CAB · EQ · POST FX";
+    Row row;
+    Board board;
+    std::unique_ptr<Overview> overview;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GearView)
 };

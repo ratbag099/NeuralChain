@@ -117,6 +117,22 @@ void NeuralLookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int width, 
     const auto fillProp = slider.getProperties()["faderColour"];
     const Colour fill = fillProp.isVoid() ? Colour (0xff9fb1c9) : Colour ((uint32) (int64) fillProp);
 
+    if ((bool) slider.getProperties()["bigFader"])
+    {
+        // touch size (gear view EQ): 8 px track, 60 x 40 handle
+        g.setColour (Theme::track);
+        g.fillRoundedRectangle (Rectangle<float> (cx - 4.0f, area.getY(), 8.0f, area.getHeight()), 4.0f);
+        g.setColour (fill);
+        g.fillRect (Rectangle<float> (cx - 4.0f, jmin (mid, sliderPos), 8.0f, std::abs (sliderPos - mid)));
+        auto handle = Rectangle<float> (60.0f, 40.0f).withCentre ({ cx, sliderPos });
+        g.setColour (Theme::text);
+        g.fillRoundedRectangle (handle, 12.0f);
+        g.setColour (fill);
+        g.drawRoundedRectangle (handle.reduced (1.5f), 12.0f, 3.0f);
+        ignoreUnused (minSliderPos, maxSliderPos);
+        return;
+    }
+
     g.setColour (Theme::track);
     g.fillRoundedRectangle (Rectangle<float> (cx - 2.5f, area.getY(), 5.0f, area.getHeight()), 2.5f);
     g.setColour (Theme::laneLine);
@@ -129,6 +145,8 @@ void NeuralLookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int width, 
 
 int NeuralLookAndFeel::getSliderThumbRadius (Slider& slider)
 {
+    if ((bool) slider.getProperties()["bigFader"])
+        return 20;
     if ((bool) slider.getProperties()["eqFader"])
         return 8;
     return 11;

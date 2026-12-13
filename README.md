@@ -22,6 +22,10 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
 - **Block editor for touch** (tap a block): a row of big block cards on top (tap = edit that block, its LED = on /
   off), a big ON / OFF footswitch, big knobs five to a page with ‹ › to page (the block's in / out gain are the last
   two), amp channels and cabs as big buttons, and the block's actions in one bar at the bottom.
+- **Gear view on one board**: all the gear in signal order on one row you swipe sideways, at touch size - pedals with
+  their knobs and a big footswitch, the amp with big channel buttons and all its knobs, the cab with big ‹ › for its
+  cabs, the EQ with wide faders. An overview bar above shows every block and the part on screen: tap or drag it to
+  jump. Swipe on a card's empty part (knobs and faders turn instead).
 - **Shorter plugin names**: "Archetype" is left out wherever a block shows its plugin ("Plini X").
 
 ## New in 0.15
