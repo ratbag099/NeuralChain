@@ -225,6 +225,15 @@ public:
     void setTranspose (int semitones);
     int getTranspose() const noexcept                            { return transpose; }
 
+    /** Gate / transpose the same in every preset: loading a preset leaves them as they are, and their values are kept
+        in the app's settings instead of the preset. Off = each preset has its own (as saved). */
+    bool isGateGlobal() const noexcept                           { return gateGlobal; }
+    bool isTransposeGlobal() const noexcept                      { return transposeGlobal; }
+    void setGateGlobal (bool);
+    void setTransposeGlobal (bool);
+    /** The gate was changed (on / off, threshold): stored in the settings when it is global, else the preset is edited. */
+    void gateChanged();
+
     int getTotalLatencySamples() const;
     float getTotalPluginCpu() const;
     /** CPU of the whole audio callback (0..1), as the device manager measures it. */
@@ -445,6 +454,8 @@ private:
 
     SlotProcessor* lastAdded = nullptr;
     int transpose = 0;
+    bool gateGlobal = false, transposeGlobal = false;
+    void storeGlobalGate();
     int generation = 0;
     int pendingLoads = 0;
     bool dirty = false;

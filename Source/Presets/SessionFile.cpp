@@ -20,7 +20,8 @@ namespace SessionFile
                 "metAccent", "metBeats", "metBpm", "metSound", "metVolume",
                 "midiChannel", "midiClockTempo", "midiHoldMs", "midiPcLoadsPreset", "midiSwitchCC", "midiSwitchCCsSet",
                 "midiToggleSwitches", "outputEq", "shareInstances", "spareInstances", "spillover",
-                "tunerRef", "tunerStrings", "tunerTuning" };
+                "tunerRef", "tunerStrings", "tunerTuning",
+                "gateGlobal", "globalGateOn", "globalGateDb", "transposeGlobal", "globalTranspose" };
             return keys;
         }
 

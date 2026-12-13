@@ -9,6 +9,9 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
 
 ## Changes since 0.16
 
+- **Gate and transpose for every preset**: in Gate & transpose, **SAME IN EVERY PRESET** under the gate and under
+  transpose keeps that setting when you change presets (switching it on takes the current preset's value). Its value
+  is then kept in the settings (and in an exported session), not in the presets. Off: each preset has its own again.
 - **Move your whole setup to another computer** (desktop -> Steam Deck): menu > SETUP > **Export session** writes one
   `.ncsession` file with every preset, the setlists, the current chain, your settings and the NAM captures / IRs the
   presets use. Copy it over and use **Import session** there: NeuralChain quits, and at the next start replaces its

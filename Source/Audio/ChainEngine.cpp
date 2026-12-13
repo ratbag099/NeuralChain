@@ -136,6 +136,18 @@ ChainEngine::ChainEngine (AudioPluginFormatManager& fm, AudioDeviceManager& dm)
     inputs[1]->setInputMode (StageProcessor::right);   // INPUT 2 = second input of the interface
     inputs[1]->setGateEnabled (false);                 // the one gate belongs to the guitar on INPUT 1
 
+    // gate / transpose that are the same in every preset (menu: Gate & transpose)
+    auto& settings = AppSettings::get();
+    gateGlobal = (bool) settings.getValue ("gateGlobal", false);
+    transposeGlobal = (bool) settings.getValue ("transposeGlobal", false);
+    if (gateGlobal)
+    {
+        inputs[0]->setGateEnabled ((bool) settings.getValue ("globalGateOn", true));
+        inputs[0]->setGateThresholdDb ((float) (double) settings.getValue ("globalGateDb", -60.0));
+    }
+    if (transposeGlobal)
+        transpose = jlimit (-24, 24, (int) settings.getValue ("globalTranspose", 0));
+
     resetScenes();
     rebuildConnections();
 
@@ -577,7 +589,44 @@ void ChainEngine::setTranspose (int semitones)
 {
     transpose = jlimit (-24, 24, semitones);
     applyGlobals();
-    markDirty();
+    if (transposeGlobal)
+        AppSettings::get().setValue ("globalTranspose", transpose);
+    else
+        markDirty();
+    sendChangeMessage();
+}
+
+void ChainEngine::storeGlobalGate()
+{
+    AppSettings::get().setValue ("globalGateOn", inputs[0]->isGateEnabled());
+    AppSettings::get().setValue ("globalGateDb", (double) inputs[0]->getGateThresholdDb());
+}
+
+void ChainEngine::gateChanged()
+{
+    if (gateGlobal)
+        storeGlobalGate();
+    else
+        markDirty();
+    sendChangeMessage();
+}
+
+void ChainEngine::setGateGlobal (bool on)
+{
+    // switching it on makes the gate of this preset the one for every preset
+    gateGlobal = on;
+    AppSettings::get().setValue ("gateGlobal", on);
+    if (on)
+        storeGlobalGate();
+    sendChangeMessage();
+}
+
+void ChainEngine::setTransposeGlobal (bool on)
+{
+    transposeGlobal = on;
+    AppSettings::get().setValue ("transposeGlobal", on);
+    if (on)
+        AppSettings::get().setValue ("globalTranspose", transpose);
     sendChangeMessage();
 }
 
@@ -1958,10 +2007,14 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
     inputs[0]->setGainDb ((float) xml.getDoubleAttribute ("inputGainDb", 0.0));
     inputs[0]->setInputMode (xml.getIntAttribute ("inputMode", StageProcessor::stereo));
     inputs[1]->setGainDb ((float) xml.getDoubleAttribute ("input2GainDb", 0.0));
-    inputs[0]->setGateEnabled (xml.getBoolAttribute ("gateOn", true));
-    inputs[0]->setGateThresholdDb ((float) xml.getDoubleAttribute ("gateThresholdDb", -60.0));
+    if (! gateGlobal)
+    {
+        inputs[0]->setGateEnabled (xml.getBoolAttribute ("gateOn", true));
+        inputs[0]->setGateThresholdDb ((float) xml.getDoubleAttribute ("gateThresholdDb", -60.0));
+    }
     masterProc->setGainDb ((float) xml.getDoubleAttribute ("masterGainDb", 0.0));
-    transpose = xml.getIntAttribute ("transpose", 0);
+    if (! transposeGlobal)
+        transpose = xml.getIntAttribute ("transpose", 0);
     path2Enabled = xml.getBoolAttribute ("path2", false);
     editScope = xml.getStringAttribute ("editScope", "scene") == "all" ? EditScope::allScenes : EditScope::thisScene;
     rigLinked = xml.getBoolAttribute ("rigLinked", true);
@@ -2152,9 +2205,13 @@ String ChainEngine::importPluginPreset (const File& file, const std::vector<Modu
     path2Enabled = false;
 
     // globals of the preset: gate, transpose (the doubler stays on the amp block)
-    inputs[0]->setGateEnabled ((bool) NdspModel::presetGlobal (app, "gateActive", true));
-    inputs[0]->setGateThresholdDb ((float) (double) NdspModel::presetGlobal (app, "gateThreshold", -60.0));
-    transpose = jlimit (-24, 24, (int) NdspModel::presetGlobal (app, "transpose", 0));
+    if (! gateGlobal)
+    {
+        inputs[0]->setGateEnabled ((bool) NdspModel::presetGlobal (app, "gateActive", true));
+        inputs[0]->setGateThresholdDb ((float) (double) NdspModel::presetGlobal (app, "gateThreshold", -60.0));
+    }
+    if (! transposeGlobal)
+        transpose = jlimit (-24, 24, (int) NdspModel::presetGlobal (app, "transpose", 0));
 
     auto items = std::make_shared<std::vector<LoadItem>>();
     nextId = 1;
