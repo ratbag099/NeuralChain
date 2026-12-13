@@ -386,7 +386,7 @@ private:
     struct Tail { std::vector<Block> blocks; int side = 0; bool path2 = false; int id = 0; };
     std::vector<Tail> tails;             // older presets whose tails still ring (a quick second change)
     int nextTailId = 1;
-    void watchIsolation (SlotProcessor*, int step);
+    void watchIsolation (SlotProcessor*, int step, bool force);
     void watchTail (int id, int ticks, int quietTicks);
     void releaseTail (int id);
     int liveSide = 0;

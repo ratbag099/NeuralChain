@@ -17,10 +17,10 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
   (audio device, folders, plugin scan, MIDI inputs, touch mode, TONE3000 sign-in).
 - **Presets from another computer find their plugins**: a plugin that is not where the preset says (Windows path on
   the Steam Deck) is matched by name to the one installed here.
-- **Fix: a new block plays only its own section.** A Neural DSP plugin that was not loaded yet loads its own default
-  preset a moment after it starts, which switched its other sections back on (a new reverb block played the whole
-  plugin). NeuralChain now checks a new instance again 0.5, 1.5 and 4 s after loading and switches everything but the
-  block's section off again (the log notes when it had to).
+- **Fix: a new block plays only its own section.** A Neural DSP plugin that has only just started can switch its
+  other sections back on (a new reverb block played the whole plugin). A block you add (whether its plugin is loaded
+  fresh, taken from a spare or split off a shared instance) and every newly started instance now get their isolation
+  applied again 0.5, 1.5 and 4 s later; on a preset change a reused instance is only checked, so nothing reloads mid-song.
 - **Setlists: ADD PRESET...** opens all saved presets with a search field over the song's presets: tap one to add it
   (ADD CURRENT still adds the loaded one).
 - **Plugin presets: search** above the presets filters the selected plugin's presets by name and folder.

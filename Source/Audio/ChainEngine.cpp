@@ -601,8 +601,22 @@ void ChainEngine::destroyBlock (Block& b)
 //==============================================================================
 // Creating blocks
 
-void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)> place)
+void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)> placeIt)
 {
+    // every block that gets a plugin instance (new, a spare, or its own after sharing) has its isolation applied
+    // again a moment later: a plugin that has only just started can still switch its own sections back on
+    // forced (applied even when the state looks right) for a block added by hand and for an instance that has just
+    // been created; reused instances in a preset change only get the cheap check (no extra state loads mid-song)
+    auto newInstance = std::make_shared<bool> (false);
+    const bool addedByHand = item.state.getSize() == 0 && ! item.preset.isValid();
+    auto place = [this, newInstance, addedByHand, placeIt = std::move (placeIt)] (Block b)
+    {
+        auto* p = b.proc;
+        placeIt (b);
+        if (p != nullptr && contains (p) && p->getModel() != nullptr && ! p->getSpec().isNative())
+            watchIsolation (p, 0, addedByHand || *newInstance);
+    };
+
     auto finishReuse = [this, &item] (Block b)
     {
         auto* proc = b.proc;
@@ -728,7 +742,7 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
     WeakReference<ChainEngine> weakThis (this);
     const auto t0 = Time::getMillisecondCounterHiRes();
 
-    auto created = [weakThis, gen, item, adopt, t0, place = std::move (place)]
+    auto created = [weakThis, gen, item, adopt, t0, newInstance, place = std::move (place)]
         (std::unique_ptr<AudioPluginInstance> instance, const String& err) mutable
     {
         auto* self = weakThis.get();
@@ -777,13 +791,8 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
             proc = std::make_unique<SlotProcessor> (item.spec, nullptr, text, item.state);
         }
 
-        auto* placed = proc.get();
-        const bool isolated = placed->getModel() != nullptr && ! item.spec.isNative();
+        *newInstance = proc->getInner() != nullptr;   // (the instance itself was moved into proc)
         place (adopt (std::move (proc)));
-
-        // a fresh instance may load its own default preset a moment later (all its sections on): check it again
-        if (isolated)
-            self->watchIsolation (placed, 0);
     };
 
     // parallel loading: the instance may already be loading (or loaded) for this item
@@ -2978,24 +2987,32 @@ void ChainEngine::watchSpillover (int gen, int ticks, int quietTicks)
     });
 }
 
-void ChainEngine::watchIsolation (SlotProcessor* p, int step)
+void ChainEngine::watchIsolation (SlotProcessor* p, int step, bool force)
 {
     static constexpr int delays[] = { 500, 1000, 2500 };   // 0.5 s, 1.5 s and 4 s after loading
     if (step >= (int) std::size (delays))
         return;
 
     WeakReference<ChainEngine> weak (this);
-    Timer::callAfterDelay (delays[step], [weak, p, step]
+    Timer::callAfterDelay (delays[step], [weak, p, step, force]
     {
         auto* self = weak.get();
         if (self == nullptr || ! self->contains (p))
             return;   // engine gone, or the block was removed / another preset loaded
 
+        // applied again even when the state looks right: a plugin that has just started can report the state it
+        // was given while still playing its own default preset
         if (p->reisolateIfDrifted())
             Logger::writeToLog (p->getSpec().plugin.name + " switched its own sections on after loading - isolated "
                                 + p->getSpec().title() + " again");
+        else if (force)
+        {
+            p->reisolate();
+            if (step == 0)
+                Logger::writeToLog ("Isolation re-applied to the new " + p->getSpec().title() + " block (" + p->getSpec().sourceName() + ")");
+        }
 
-        self->watchIsolation (p, step + 1);
+        self->watchIsolation (p, step + 1, force);
     });
 }
 
