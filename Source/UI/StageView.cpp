@@ -333,8 +333,8 @@ void StageView::paintSwitches (Graphics& g, Rectangle<float> area)
 
         drawFittedLine (g, String (i + 1), { r.getX() + 16.0f, r.getY() + 8.0f, 30.0f, 30.0f }, Justification::centredLeft, Theme::font (26.0f, true), Theme::dim);
         if (d.hold.isNotEmpty())
-            drawFittedLine (g, d.hold.toUpperCase(), { r.getX() + 44.0f, r.getY() + 12.0f, r.getWidth() - 58.0f, 20.0f }, Justification::centredRight,
-                            Theme::font (15.0f, true).withExtraKerningFactor (0.06f), Theme::dim);
+            drawWrappedLines (g, d.hold.toUpperCase(), { r.getX() + 44.0f, r.getY() + 12.0f, r.getWidth() - 58.0f, 20.0f }, Justification::centredRight,
+                              Theme::font (15.0f, true).withExtraKerningFactor (0.06f), Theme::dim, 1, 20.0f);
 
         auto ring = Rectangle<float> (44.0f, 44.0f).withCentre ({ r.getCentreX(), r.getY() + 66.0f });
         g.setColour (d.colour.withMultipliedAlpha (alpha));
@@ -342,19 +342,18 @@ void StageView::paintSwitches (Graphics& g, Rectangle<float> area)
         if (d.lit)
             g.fillEllipse (ring.withSizeKeepingCentre (13.0f, 13.0f));
 
-        auto text = Rectangle<float> (r.getX() + 8.0f, r.getY() + 96.0f, r.getWidth() - 16.0f, 64.0f);
-        const auto label = d.label.toUpperCase();
-        const float size = label.length() > 12 ? 22.0f : 28.0f;
-        g.setColour ((d.lit ? Theme::text : Theme::text2).withMultipliedAlpha (alpha));
-        g.setFont (Theme::font (size, true));
+        // one line each at fixed sizes, the same on every switch: too long ends in "..." (never shrunk or squeezed)
+        auto text = Rectangle<float> (r.getX() + 10.0f, r.getY() + 96.0f, r.getWidth() - 20.0f, 64.0f);
+        const auto ink = (d.lit ? Theme::text : Theme::text2).withMultipliedAlpha (alpha);
         if (d.sub.isNotEmpty())
         {
-            g.drawFittedText (label, text.removeFromTop (34.0f).toNearestInt(), Justification::centred, 1, 0.75f);
-            drawFittedLine (g, d.sub.toUpperCase(), text.removeFromTop (24.0f), Justification::centredTop, Theme::font (20.0f, true), Theme::dim);
+            drawWrappedLines (g, d.label.toUpperCase(), text.removeFromTop (36.0f), Justification::centred, Theme::font (26.0f, true), ink, 1, 36.0f);
+            drawWrappedLines (g, d.sub.toUpperCase(), text.removeFromTop (26.0f), Justification::centredTop, Theme::font (19.0f, true),
+                              Theme::dim, 1, 26.0f);
         }
         else
         {
-            g.drawFittedText (label, text.toNearestInt(), Justification::centred, 2, 0.8f);
+            drawWrappedLines (g, d.label.toUpperCase(), text, Justification::centred, Theme::font (26.0f, true), ink, 1, 36.0f);
         }
     }
 }

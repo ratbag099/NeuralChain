@@ -619,6 +619,8 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
         else
         {
             proc->adoptModule (item.spec, item.state);
+            if (fresh && proc->getModel() != nullptr)
+                proc->isolateModule (true);   // no defaults known: at least this module alone
         }
 
         if (item.preset.isValid())
@@ -775,7 +777,13 @@ void ChainEngine::createModule (const LoadItem& item, std::function<void (Block)
             proc = std::make_unique<SlotProcessor> (item.spec, nullptr, text, item.state);
         }
 
+        auto* placed = proc.get();
+        const bool isolated = placed->getModel() != nullptr && ! item.spec.isNative();
         place (adopt (std::move (proc)));
+
+        // a fresh instance may load its own default preset a moment later (all its sections on): check it again
+        if (isolated)
+            self->watchIsolation (placed, 0);
     };
 
     // parallel loading: the instance may already be loading (or loaded) for this item
@@ -2960,6 +2968,27 @@ void ChainEngine::watchSpillover (int gen, int ticks, int quietTicks)
             if (auto* s = weak.get(); s != nullptr && s->generation == gen)
                 s->releaseOutgoing();
         });
+    });
+}
+
+void ChainEngine::watchIsolation (SlotProcessor* p, int step)
+{
+    static constexpr int delays[] = { 500, 1000, 2500 };   // 0.5 s, 1.5 s and 4 s after loading
+    if (step >= (int) std::size (delays))
+        return;
+
+    WeakReference<ChainEngine> weak (this);
+    Timer::callAfterDelay (delays[step], [weak, p, step]
+    {
+        auto* self = weak.get();
+        if (self == nullptr || ! self->contains (p))
+            return;   // engine gone, or the block was removed / another preset loaded
+
+        if (p->reisolateIfDrifted())
+            Logger::writeToLog (p->getSpec().plugin.name + " switched its own sections on after loading - isolated "
+                                + p->getSpec().title() + " again");
+
+        self->watchIsolation (p, step + 1);
     });
 }
 

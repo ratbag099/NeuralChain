@@ -291,6 +291,53 @@ namespace NdspModel
         return found >= (int) members.size();
     }
 
+    bool othersActive (const XmlElement& appModelIn, const std::vector<Member>& members)
+    {
+        auto& appModel = const_cast<XmlElement&> (appModelIn);   // read only
+        auto* params = parametersOf (appModel);
+        if (params == nullptr)
+            return false;
+
+        bool any = false;
+        forEachKid (*params, [&] (XmlElement& s)
+        {
+            if (any || ! s.hasAttribute ("sectionActive") || ! classifySection (s.getTagName()).has_value())
+                return;
+
+            const auto tag = s.getTagName();
+            bool core = false, pedal = false;
+            for (auto& m : members)
+                if (m.spec.sectionTag == tag)
+                {
+                    if (ModuleTypes::isCore (m.spec.role) || m.spec.isWholeSection()) core = true;
+                    else                                                              pedal = true;
+                }
+
+            if (core)
+                return;   // a member's own section: its on / off is the block's
+
+            if (! pedal)
+            {
+                any = s.getBoolAttribute ("sectionActive");
+                return;
+            }
+
+            forEachKid (s, [&] (XmlElement& c)
+            {
+                const auto active = c.getTagName() + "Active";
+                if (any || ! c.hasAttribute (active) || ! c.getBoolAttribute (active))
+                    return;
+
+                bool member = false;
+                for (auto& m : members)
+                    member = member || (m.spec.sectionTag == tag && m.spec.effectTag == c.getTagName());
+                any = ! member;
+            });
+        });
+
+        return any;
+    }
+
     namespace
     {
         void copyDeep (XmlElement& dest, const XmlElement& src, const StringArray& skipAttrs)

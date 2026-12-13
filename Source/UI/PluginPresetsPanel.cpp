@@ -64,6 +64,13 @@ PluginPresetsPanel::PluginPresetsPanel (ModuleCatalog& c) : catalog (c)
         });
     };
     addAndMakeVisible (folderButton);
+
+    search.setTextToShowWhenEmpty ("Search presets...", Theme::dim);
+    search.setFont (Theme::font (19.0f));
+    search.setIndents (12, 12);
+    search.onTextChange = [this] { selectPlugin (selected); view.setViewPosition (0, 0); };
+    search.onEscapeKey = [this] { search.clear(); selectPlugin (selected); };
+    addAndMakeVisible (search);
 }
 
 PluginPresetsPanel::~PluginPresetsPanel() = default;
@@ -95,10 +102,20 @@ void PluginPresetsPanel::selectPlugin (const String& name)
 
     entries = name.isEmpty() ? std::vector<PluginPresets::Entry>() : PluginPresets::list (name);
     rows.clear();
+    shownCount = 0;
+
+    const auto words = StringArray::fromTokens (search.getText().trim(), " ", "");
 
     String folder = "-";
     for (auto& e : entries)
     {
+        bool match = true;
+        for (auto& w : words)
+            match = match && (e.name + " " + e.folder).containsIgnoreCase (w);
+        if (! match)
+            continue;
+        ++shownCount;
+
         if (e.folder != folder)
         {
             folder = e.folder;
@@ -120,10 +137,13 @@ void PluginPresetsPanel::resized()
     auto left = r.removeFromLeft (260);
     r.removeFromLeft (18);
 
-    infoArea = r.removeFromTop (48);
-    folderButton.setBounds (infoArea.removeFromRight (190).withSizeKeepingCentre (190, 48));
-    r.removeFromTop (8);
+    infoArea = r.removeFromTop (52);
+    folderButton.setBounds (infoArea.removeFromRight (190).withSizeKeepingCentre (190, 52));
+    infoArea.removeFromRight (12);
+    search.setBounds (infoArea);
+    r.removeFromTop (10);
 
+    pathArea = left.removeFromBottom (60);
     for (auto* b : pluginButtons)
     {
         b->setBounds (left.removeFromTop (58));
@@ -162,8 +182,12 @@ void PluginPresetsPanel::layoutRows()
 
 void PluginPresetsPanel::paint (Graphics& g)
 {
-    auto info = infoArea.toFloat().withTrimmedRight (200.0f);
-    drawFittedLine (g, PluginPresets::rootFolder().getFullPathName(), info, Justification::centredLeft, Theme::font (16.0f, true), Theme::dim);
+    drawWrappedLines (g, PluginPresets::rootFolder().getFullPathName(), pathArea.toFloat(), Justification::bottomLeft,
+                      Theme::font (13.0f, true), Theme::faint, 3, 18.0f);
+
+    if (! plugins.isEmpty() && shownCount == 0 && search.getText().trim().isNotEmpty())
+        drawWrappedLines (g, "No " + ModuleTypes::shortPluginName (selected) + " preset matches \"" + search.getText().trim() + "\"",
+                          view.getBounds().toFloat().withHeight (60.0f), Justification::centredLeft, Theme::font (19.0f, true), Theme::dim, 1);
 
     if (plugins.isEmpty())
         drawFittedLine (g, catalog.isEmpty() ? "The plugin scan has not found any Neural DSP plugins yet (PLUGINS)"

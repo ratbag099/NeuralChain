@@ -82,6 +82,10 @@ namespace NdspModel
     struct Member { ModuleSpec spec; bool on = true; };
     bool isolateGroup (XmlElement& appModel, const std::vector<Member>&, int transposeSemitones);
 
+    /** True if a section or pedal that no member uses is switched on - e.g. a fresh instance loaded its own default
+        preset after it was isolated, so a new reverb block would play the plugin's whole chain. */
+    bool othersActive (const XmlElement& appModel, const std::vector<Member>&);
+
     /** Copies one module's values (its section, or its pedal node, with everything below) from another state of the
         same plugin. Amp: also the amp channel and the doubler; cab: the cab model; EQ: the channel only if
         'eqTakesChannel' (no amp in the group). */

@@ -159,6 +159,29 @@ void SlotProcessor::reisolate()
     r->editModel ([&] (XmlElement& m) { NdspModel::isolateGroup (m, members, t); });
 }
 
+bool SlotProcessor::reisolateIfDrifted()
+{
+    auto* r = root();
+    if (r == nullptr || r->getInner() == nullptr || r->model == nullptr)
+        return false;
+
+    MemoryBlock state;
+    r->getInner()->getStateInformation (state);
+    auto decoded = NdspModel::decode (state);
+    if (! decoded)
+        return false;
+
+    std::vector<NdspModel::Member> members { { r->spec, r->moduleOn } };
+    for (auto* g : r->guests)
+        members.push_back ({ g->spec, g->moduleOn });
+
+    if (! NdspModel::othersActive (*decoded->model, members))
+        return false;
+
+    reisolate();
+    return true;
+}
+
 AudioProcessorParameter* SlotProcessor::bound (const String& attr) const
 {
     // a whole-section pedal has no switch of its own ("Active" alone): it is switched like a core module

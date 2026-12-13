@@ -7,6 +7,18 @@ and presets on six footswitches (made for the Blackstar Live Logic), a tuner, me
 TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built with JUCE 8 for a
 1200 x 800 touch screen (e.g. 7.4"); the whole UI scales uniformly to any window size or full screen.
 
+## Changes since 0.16
+
+- **Fix: a new block plays only its own section.** A Neural DSP plugin that was not loaded yet loads its own default
+  preset a moment after it starts, which switched its other sections back on (a new reverb block played the whole
+  plugin). NeuralChain now checks a new instance again 0.5, 1.5 and 4 s after loading and switches everything but the
+  block's section off again (the log notes when it had to).
+- **Setlists: ADD PRESET...** opens all saved presets with a search field over the song's presets: tap one to add it
+  (ADD CURRENT still adds the loaded one).
+- **Plugin presets: search** above the presets filters the selected plugin's presets by name and folder.
+- **Stage view footswitches** use the main view's rule: one line at a fixed size, "..." when too long; the main
+  view's label is the same size on every switch.
+
 ## New in 0.16
 
 - **Text is never squeezed or shrunk** in the preset name (header), the footswitches and the grid blocks. A long

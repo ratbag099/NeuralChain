@@ -4,7 +4,7 @@
 #include "UI/Widgets.h"
 
 /** SETLISTS: pick / make / rename / delete setlists; songs in playing order on the left, the selected song's presets
-    (up to four: footswitches 1-4) on the right. Opens as a call-out (menu: Setlists, or a long press of a footswitch
+    (up to four: footswitches 1-4) on the right. ADD PRESET... picks one from a searchable list of all presets. Opens as a call-out (menu: Setlists, or a long press of a footswitch
     in SETLIST mode). The SETLIST footswitch mode plays the active setlist. */
 class SetlistBox final : public Component
 {
@@ -48,6 +48,13 @@ private:
     int selectedSong() const                              { return songs.getSelectedRow(); }
     int selectedPreset() const                            { return presets.getSelectedRow(); }
     void play (int song, int index);
+    void showChooser();
+    void addFromChooser (int slot);
+    void closeChooser();
+
+    class Chooser;
+    std::unique_ptr<Chooser> chooser;
+    Rectangle<int> presetsColumn;
 
     Setlists& setlists;
     SongModel songModel { *this };
@@ -57,7 +64,7 @@ private:
     ListBox songs, presets;
     BarButton newSongButton { "NEW SONG" }, renameSongButton { "RENAME" }, removeSongButton { "REMOVE" };
     BarButton songUpButton { "UP" }, songDownButton { "DOWN" };
-    BarButton addPresetButton { "ADD CURRENT PRESET" }, removePresetButton { "REMOVE" };
+    BarButton browsePresetButton { "ADD PRESET..." }, addPresetButton { "ADD CURRENT" }, removePresetButton { "REMOVE" };
     BarButton presetUpButton { "UP" }, presetDownButton { "DOWN" }, playButton { "PLAY" };
     Rectangle<int> titleArea, songsTitle, presetsTitle, hintArea;
 };

@@ -115,6 +115,9 @@ public:
 
     /** Re-applies the isolation (everything else off). */
     void reisolate();
+    /** Re-applies the isolation if the plugin switched on a section / pedal no block of this instance uses (some
+        plugins load their own default preset a moment after they are created). Returns true if it had to. */
+    bool reisolateIfDrifted();
     /** For a freshly created module: turns it on/off, transpose 0, every other section off. */
     void isolateModule (bool on)                            { moduleOn = on; appliedTranspose = 0; reisolate(); }
 

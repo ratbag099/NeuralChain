@@ -326,7 +326,7 @@ void FootswitchButton::paint (Graphics& g)
     }
     else
     {
-        drawWrappedLines (g, info.label, text, Justification::centred, Theme::font (26.0f, true).withExtraKerningFactor (0.02f),
+        drawWrappedLines (g, info.label, text, Justification::centred, Theme::font (24.0f, true).withExtraKerningFactor (0.02f),
                           labelInk, 1, text.getHeight());
     }
 }

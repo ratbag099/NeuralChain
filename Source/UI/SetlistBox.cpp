@@ -3,6 +3,118 @@
 #include "Presets/PresetLibrary.h"
 #include "UI/TouchMenu.h"
 
+/** All saved presets with a search field, over the song's presets column: tap one to add it to the song. */
+class SetlistBox::Chooser final : public Component,
+                                  private ListBoxModel
+{
+public:
+    explicit Chooser (SetlistBox& o) : owner (o)
+    {
+        search.setTextToShowWhenEmpty ("Search presets...", Theme::dim);
+        search.setFont (Theme::font (19.0f));
+        search.setIndents (12, 12);
+        search.onTextChange = [this] { filter(); };
+        search.onEscapeKey = [this] { owner.closeChooser(); };
+        addAndMakeVisible (search);
+
+        list.setModel (this);
+        list.setRowHeight (52);
+        list.setRowSelectedOnMouseDown (false);   // a swipe through the list does not add a preset
+        list.setColour (ListBox::backgroundColourId, Theme::sunken);
+        list.setColour (ListBox::outlineColourId, Theme::outline);
+        list.setOutlineThickness (1);
+        addAndMakeVisible (list);
+
+        cancel.setFontSize (16.0f);
+        cancel.onClick = [this] { owner.closeChooser(); };
+        addAndMakeVisible (cancel);
+
+        filter();
+    }
+
+    void focus()                                { search.grabKeyboardFocus(); }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        titleArea = r.removeFromTop (22);
+        r.removeFromTop (6);
+        search.setBounds (r.removeFromTop (52));
+        r.removeFromTop (8);
+        cancel.setBounds (r.removeFromBottom (52));
+        r.removeFromBottom (10);
+        list.setBounds (r);
+    }
+
+    void paint (Graphics& g) override
+    {
+        g.fillAll (Theme::panel);
+        drawFittedLine (g, "ADD A PRESET - TAP ONE (" + String (matches.size()) + ")", titleArea.toFloat(), Justification::centredLeft,
+                        Theme::font (15.0f, true).withExtraKerningFactor (0.1f), Theme::accentInk);
+    }
+
+    void paintOverChildren (Graphics& g) override
+    {
+        if (matches.isEmpty())
+            drawWrappedLines (g, search.isEmpty() ? String ("No saved presets yet") : "No preset matches \"" + search.getText().trim() + "\"",
+                              list.getBounds().toFloat().withHeight (60.0f).reduced (16.0f, 0.0f), Justification::centredLeft,
+                              Theme::font (17.0f), Theme::faint, 1);
+    }
+
+private:
+    void filter()
+    {
+        matches.clear();
+        const auto words = StringArray::fromTokens (search.getText().trim(), " ", "");
+        for (int i = 0; i < PresetLibrary::numPresets; ++i)
+        {
+            const auto name = owner.getPresetName ? owner.getPresetName (i) : String();
+            if (name.isEmpty())
+                continue;
+
+            const auto text = name + " " + PresetLibrary::shortLocation (i);
+            bool all = true;
+            for (auto& w : words)
+                all = all && text.containsIgnoreCase (w);
+            if (all)
+                matches.add (i);
+        }
+        list.updateContent();
+        list.repaint();
+        repaint();
+    }
+
+    int getNumRows() override                   { return matches.size(); }
+
+    void paintListBoxItem (int row, Graphics& g, int width, int height, bool) override
+    {
+        if (! isPositiveAndBelow (row, matches.size()))
+            return;
+
+        const int slot = matches[row];
+        auto r = Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (16.0f, 0.0f);
+        g.setColour (Theme::divider);
+        g.fillRect (Rectangle<float> (0.0f, (float) height - 1.0f, (float) width, 1.0f));
+        drawFittedLine (g, PresetLibrary::shortLocation (slot), r.removeFromLeft (56.0f), Justification::centredLeft,
+                        Theme::font (15.0f, true), Theme::faint);
+        drawWrappedLines (g, owner.getPresetName ? owner.getPresetName (slot) : String(), r, Justification::centredLeft,
+                          Theme::font (18.0f, true), Theme::text, 1);
+    }
+
+    void listBoxItemClicked (int row, const MouseEvent&) override
+    {
+        if (isPositiveAndBelow (row, matches.size()))
+            owner.addFromChooser (matches[row]);
+    }
+
+    SetlistBox& owner;
+    TextEditor search;
+    ListBox list;
+    BarButton cancel { "CANCEL" };
+    Array<int> matches;
+    Rectangle<int> titleArea;
+};
+
 SetlistBox::SetlistBox (Setlists& s) : setlists (s)
 {
     setlistButton.setFontSize (18.0f);
@@ -21,7 +133,7 @@ SetlistBox::SetlistBox (Setlists& s) : setlists (s)
     }
 
     for (auto* b : { &newSongButton, &renameSongButton, &removeSongButton, &songUpButton, &songDownButton,
-                     &addPresetButton, &removePresetButton, &presetUpButton, &presetDownButton, &playButton })
+                     &browsePresetButton, &addPresetButton, &removePresetButton, &presetUpButton, &presetDownButton, &playButton })
     {
         b->setFontSize (16.0f);
         addAndMakeVisible (*b);
@@ -83,6 +195,7 @@ SetlistBox::SetlistBox (Setlists& s) : setlists (s)
     };
 
     // --- presets of the selected song
+    browsePresetButton.onClick = [this] { showChooser(); };
     addPresetButton.onClick = [this]
     {
         const int song = selectedSong();
@@ -144,6 +257,39 @@ void SetlistBox::play (int song, int index)
     presets.repaint();
 }
 
+void SetlistBox::showChooser()
+{
+    if (setlists.getSong (selectedSong()) == nullptr)
+        return;
+
+    chooser = std::make_unique<Chooser> (*this);
+    addAndMakeVisible (*chooser);
+    chooser->setBounds (presetsColumn);
+    chooser->focus();
+}
+
+void SetlistBox::addFromChooser (int slot)
+{
+    const int song = selectedSong();
+    if (setlists.addPreset (song, slot))
+    {
+        presets.updateContent();
+        presets.selectRow (setlists.getSong (song) != nullptr ? (int) setlists.getSong (song)->presets.size() - 1 : -1);
+    }
+    closeChooser();
+    refresh();
+}
+
+void SetlistBox::closeChooser()
+{
+    // called from the chooser's own click: delete it after the click has finished
+    MessageManager::callAsync ([safe = SafePointer<SetlistBox> (this)]
+    {
+        if (safe != nullptr)
+            safe->chooser.reset();
+    });
+}
+
 void SetlistBox::refresh()
 {
     setlistButton.setButtonText (setlists.getActive().name + String (CharPointer_UTF8 ("  \xe2\x96\xbe")));
@@ -160,6 +306,7 @@ void SetlistBox::refresh()
     const int p = selectedPreset();
     const bool hasPreset = isPositiveAndBelow (p, numPresets);
     addPresetButton.setEnabled (s != nullptr && numPresets < Setlists::maxPresetsPerSong);
+    browsePresetButton.setEnabled (addPresetButton.isEnabled());
     removePresetButton.setEnabled (hasPreset);
     presetUpButton.setEnabled (hasPreset && p > 0);
     presetDownButton.setEnabled (hasPreset && p < numPresets - 1);
@@ -355,6 +502,7 @@ void SetlistBox::resized()
     songDownButton.setBounds (songRow2);
 
     // presets of the song: list, then ADD CURRENT PRESET / REMOVE and UP / DOWN / PLAY
+    presetsColumn = right;
     presetsTitle = right.removeFromTop (22);
     right.removeFromTop (6);
     auto presetRow2 = right.removeFromBottom (52);
@@ -363,7 +511,10 @@ void SetlistBox::resized()
     right.removeFromBottom (12);
     presets.setBounds (right);
 
-    addPresetButton.setBounds (presetRow1.removeFromLeft (presetRow1.getWidth() * 2 / 3 - 5));
+    const int b3 = (presetRow1.getWidth() - 20) / 3;
+    browsePresetButton.setBounds (presetRow1.removeFromLeft (b3));
+    presetRow1.removeFromLeft (10);
+    addPresetButton.setBounds (presetRow1.removeFromLeft (b3));
     presetRow1.removeFromLeft (10);
     removePresetButton.setBounds (presetRow1);
     const int w = (presetRow2.getWidth() - 20) / 3;
@@ -372,6 +523,9 @@ void SetlistBox::resized()
     presetDownButton.setBounds (presetRow2.removeFromLeft (w));
     presetRow2.removeFromLeft (10);
     playButton.setBounds (presetRow2);
+
+    if (chooser != nullptr)
+        chooser->setBounds (presetsColumn);
 }
 
 void SetlistBox::paint (Graphics& g)
@@ -393,6 +547,6 @@ void SetlistBox::paintOverChildren (Graphics& g)
         drawFittedLine (g, "No songs - NEW SONG adds one", songs.getBounds().toFloat().withHeight (60.0f).reduced (16.0f, 0.0f),
                         Justification::centredLeft, Theme::font (17.0f), Theme::faint);
     else if (presetModel.getNumRows() == 0 && setlists.getSong (selectedSong()) != nullptr)
-        drawFittedLine (g, "Load a preset, then ADD CURRENT PRESET", presets.getBounds().toFloat().withHeight (60.0f).reduced (16.0f, 0.0f),
+        drawFittedLine (g, "ADD PRESET... picks one, ADD CURRENT adds the loaded one", presets.getBounds().toFloat().withHeight (60.0f).reduced (16.0f, 0.0f),
                         Justification::centredLeft, Theme::font (17.0f), Theme::faint);
 }
