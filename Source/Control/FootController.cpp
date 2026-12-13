@@ -343,8 +343,9 @@ void FootController::checkOneBasedController (int cc, int value)
     // The default mapping is the Live Logic's factory CC 0-5. A controller that numbers its switches CC 1-6 makes
     // every switch act one to the right (switch 1 -> 2 ...) and its switch 6 sends CC 6, which no switch has. A clean
     // press and release of CC 6 (127, then 0, nothing in between - not an expression pedal) gives it away: shift
-    // the mapping to CC 1-6. Only while the mapping is the untouched default.
-    if (ccsFromSettings || config.toggleSwitches || config.ccs != Config().ccs || cc != 6)
+    // the mapping to CC 1-6. Only while the mapping is the default CC 0-5 (also when it is marked as set: a session
+    // from another computer could carry that mark without the numbers, and with CC 0-5 no switch uses CC 6 anyway).
+    if (config.toggleSwitches || config.ccs != Config().ccs || cc != 6)
         return;
 
     if (value == 127)

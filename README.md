@@ -9,6 +9,9 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
 
 ## Changes since 0.16
 
+- **Fix: footswitches one to the right after importing a session.** The session carried "footswitch CCs set" but
+  not the CCs, so a Live Logic that sends CC 1-6 was pinned to CC 0-5 (switch 1 acted as 2 ...). Sessions now carry
+  the six CCs, the flag alone is not imported, and pressing switch 6 once fixes a unit that is still on CC 0-5.
 - **Gate and transpose for every preset**: in Gate & transpose, **SAME IN EVERY PRESET** under the gate and under
   transpose keeps that setting when you change presets (switching it on takes the current preset's value). Its value
   is then kept in the settings (and in an exported session), not in the presets. Off: each preset has its own again.

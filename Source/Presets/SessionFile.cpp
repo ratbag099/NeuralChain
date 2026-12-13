@@ -18,7 +18,8 @@ namespace SessionFile
                 "darkTheme", "footMode", "gapless", "gearView", "jamTakesTempo", "keepOneOfEach", "levelTarget",
                 "loopEndTrimMs", "loopJoinMs", "loopLock", "loopMaxSeconds", "loopSync",
                 "metAccent", "metBeats", "metBpm", "metSound", "metVolume",
-                "midiChannel", "midiClockTempo", "midiHoldMs", "midiPcLoadsPreset", "midiSwitchCC", "midiSwitchCCsSet",
+                "midiChannel", "midiClockTempo", "midiHoldMs", "midiPcLoadsPreset", "midiSwitchCCsSet",
+                "midiSwitchCC1", "midiSwitchCC2", "midiSwitchCC3", "midiSwitchCC4", "midiSwitchCC5", "midiSwitchCC6",
                 "midiToggleSwitches", "outputEq", "shareInstances", "spareInstances", "spillover",
                 "tunerRef", "tunerStrings", "tunerTuning",
                 "gateGlobal", "globalGateOn", "globalGateDb", "transposeGlobal", "globalTranspose" };
@@ -322,15 +323,25 @@ namespace SessionFile
         // 4) settings
         int numSettings = 0;
         if (auto* settings = manifest->getChildByName ("Settings"))
+        {
+            // sessions from the first version carried "the footswitch CCs were set" without the CCs themselves: that
+            // flag alone would pin the switches to CC 0-5 (one off on a controller that sends CC 1-6)
+            bool hasSwitchCCs = false;
+            for (auto* v : settings->getChildWithTagNameIterator ("Value"))
+                hasSwitchCCs = hasSwitchCCs || v->getStringAttribute ("key") == "midiSwitchCC1";
+
             for (auto* v : settings->getChildWithTagNameIterator ("Value"))
             {
                 const auto key = v->getStringAttribute ("key");
+                if (key == "midiSwitchCCsSet" && ! hasSwitchCCs)
+                    continue;
                 if (portableKeys().contains (key))
                 {
                     AppSettings::get().setValue (key, v->getStringAttribute ("value"));
                     ++numSettings;
                 }
             }
+        }
         AppSettings::get().save();
 
         pending.deleteRecursively();
