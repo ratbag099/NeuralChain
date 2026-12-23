@@ -73,6 +73,10 @@ private:
     void showMenu();
 
     void togglePluginWindow (SlotProcessor*);
+    /** Plugin windows that are still open count as edits: a change made in one is not reported before it closes. */
+    void noteWindowEdits();
+    /** The chain no longer counts as edited; closes the plugin windows, which would count as edits again. */
+    void discardEdits();
     void toggleFullscreen();
     void updateStatus();
     void heartbeat (bool writeToDisk);

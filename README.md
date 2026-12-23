@@ -13,6 +13,8 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
   preset is not brought back by autosave, and empty slots no longer fill up with "New preset". A session import checks
   its backup and every file before it replaces anything (and says so if it was called off), and keeps two different
   IRs with one name apart. A loop that cannot be saved (disk full) gives an error. Accents in preset names stay.
+  Changes made in a plugin's own window count as edits also when the window is closed with the
+  NeuralChain button, or is still open when you change presets.
 - **Fixes: on stage.** Changing presets no longer moves the click's beat 1 or the level of the preset that is still
   playing. A block no longer passes only the dry signal after a delay / reverb was switched off just before a preset
   change. Saving a loop does not interrupt it. NAM / IR blocks do not keep the previous preset's file when

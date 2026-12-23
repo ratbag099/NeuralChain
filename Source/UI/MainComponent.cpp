@@ -395,7 +395,7 @@ std::unique_ptr<XmlElement> MainComponent::createPluginState()
     auto state = std::make_unique<XmlElement> ("NeuralChainPlugin");
     state->setAttribute ("preset", currentPreset);
     state->setAttribute ("name", currentName);
-    state->setAttribute ("dirty", engine.isDirty());
+    state->setAttribute ("dirty", engine.isDirty() || ! windows.empty());
     if (auto chain = engine.createXml())
         state->addChildElement (chain.release());
     return state;
@@ -423,7 +423,7 @@ int MainComponent::compareState() const
 {
     if (abStored != nullptr)
         return abOnSaved ? 3 : 2;
-    return engine.isDirty() && ! engine.isLoading() && library.exists (currentPreset) ? 1 : 0;
+    return (engine.isDirty() || ! windows.empty()) && ! engine.isLoading() && library.exists (currentPreset) ? 1 : 0;
 }
 
 void MainComponent::toggleCompare()
@@ -436,6 +436,7 @@ void MainComponent::toggleCompare()
 
     if (abStored == nullptr)
     {
+        noteWindowEdits();
         if (! engine.isDirty() || ! library.exists (currentPreset))
         {
             view->showMessage ("A/B compares your edits with the saved preset - there are no unsaved edits.", 4000);
@@ -507,6 +508,10 @@ void MainComponent::updateHeader()
 void MainComponent::keepEdits()
 {
     const bool autoSave = (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true);
+
+    // not while the saved version (B) is playing: the waiting edits (A) are the ones to keep
+    if (abStored == nullptr || ! abOnSaved)
+        noteWindowEdits();
 
     // A/B: while the saved version (B) is playing, the edits (A) wait off the engine - keep them like any edits
     if (abStored != nullptr)
@@ -711,7 +716,7 @@ void MainComponent::deletePreset (int index)
             {
                 safe->abStored.reset();
                 safe->abOnSaved = false;
-                safe->engine.clearDirty();
+                safe->discardEdits();
             }
         }
         else
@@ -798,6 +803,7 @@ void MainComponent::newPreset()
         return;
     }
 
+    noteWindowEdits();
     if (engine.isDirty() && defaultChainBlocks == 0)
     {
         view->confirm ("Start an empty preset?", "The unsaved changes of " + currentName + " are lost (save first with Ctrl+S or the menu).",
@@ -805,7 +811,7 @@ void MainComponent::newPreset()
         {
             if (safe != nullptr)
             {
-                safe->engine.clearDirty();
+                safe->discardEdits();
                 safe->newPreset();
             }
         });
@@ -1001,7 +1007,7 @@ void MainComponent::showMenu()
     preset.items = {
         tile (1, "Save"), tile (2, "Rename"),
         tile (3, "Save as ..."), tile (4, "New"),
-        tile (5, "Revert", library.exists (currentPreset) && engine.isDirty()),
+        tile (5, "Revert", library.exists (currentPreset) && (engine.isDirty() || ! windows.empty())),
         tile (20, abStored != nullptr ? String (abOnSaved ? "A/B: edits" : "A/B: saved") : String ("A/B compare"), compareState() > 0),
         caption ("IMPORT"),
         row (14, "From a plugin preset"),
@@ -1058,7 +1064,7 @@ void MainComponent::showMenu()
             case 2:  safe->renamePreset(); break;
             case 3:  safe->view->toggleDrawer (AppView::presetsDrawer); break;
             case 4:  safe->newPreset(); break;
-            case 5:  safe->abStored.reset(); safe->abOnSaved = false; safe->engine.clearDirty(); safe->loadPreset (safe->currentPreset); break;
+            case 5:  safe->abStored.reset(); safe->abOnSaved = false; safe->discardEdits(); safe->loadPreset (safe->currentPreset); break;
             case 6:  safe->importChain(); break;
             case 7:  safe->exportChain(); break;
             case 8:  safe->engine.setPath2Enabled (false); break;
@@ -1131,7 +1137,8 @@ void MainComponent::togglePluginWindow (SlotProcessor* block)
     if (auto it = windows.find (slot); it != windows.end())
     {
         windows.erase (it);
-        refreshGroup (slot);
+        refreshGroup (slot);   // the user may have changed things in the plugin's own window
+        engine.markDirty();
         return;
     }
 
@@ -1155,6 +1162,26 @@ void MainComponent::togglePluginWindow (SlotProcessor* block)
                 safe->engine.markDirty();
             });
         });
+}
+
+void MainComponent::noteWindowEdits()
+{
+    if (windows.empty() || engine.isLoading())
+        return;
+
+    for (auto& w : windows)
+    {
+        w.first->refreshModel();
+        for (auto* g : w.first->getGuests())
+            g->refreshModel();
+    }
+    engine.markDirty();
+}
+
+void MainComponent::discardEdits()
+{
+    windows.clear();
+    engine.clearDirty();
 }
 
 void MainComponent::updateStatus()
@@ -1382,7 +1409,7 @@ void MainComponent::movePreset (int from, int to)
     }
     else if (replacesLoaded)
     {
-        engine.clearDirty();   // the loaded preset was replaced: never save its edits over the one moved in
+        discardEdits();   // the loaded preset was replaced: never save its edits over the one moved in
         loadPreset (to);
     }
 
