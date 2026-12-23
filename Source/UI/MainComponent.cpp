@@ -5,6 +5,7 @@
 #include "UI/SetlistBox.h"
 #include "Presets/SessionFile.h"
 #include "Audio/OutputEq.h"
+#include "Audio/Recorder.h"
 #include "Native/NativeBlocks.h"
 #include "Audio/Tempo.h"
 #include "Online/Tone3000.h"
@@ -374,6 +375,22 @@ void MainComponent::timerCallback()
         updateHeader();
     }
 
+    if (Recorder::get().finishIfRateChanged())
+    {
+        const auto text = "The sample rate changed, so the recording ended. Saved: " + Recorder::get().getFile().getFullPathName();
+        Logger::writeToLog (text);
+        view->showMessage (text, 12000);
+    }
+
+    if (tick % 15 == 0)
+        for (auto* s : engine.getAllInOrder())
+            if (s->takeBrokenAudio())
+            {
+                Logger::writeToLog (s->getName() + " sent broken audio (NaN / infinite) - its input is passed on instead");
+                view->showMessage (s->getSpec().title() + " (" + s->getSpec().sourceName() + ") sent broken audio, so it is skipped while that lasts. "
+                                   "If it does not come back, restart NeuralChain.", 15000);
+            }
+
     if (pluginMode)
         return;   // the session file, autosave and current preset belong to the app
 
@@ -509,6 +526,8 @@ void MainComponent::keepEdits()
 {
     const bool autoSave = (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true);
 
+    bool failed = false;
+
     // not while the saved version (B) is playing: the waiting edits (A) are the ones to keep
     if (abStored == nullptr || ! abOnSaved)
         noteWindowEdits();
@@ -517,7 +536,7 @@ void MainComponent::keepEdits()
     if (abStored != nullptr)
     {
         if (abOnSaved && ! engine.isDirty() && autoSave)
-            library.saveXml (*abStored, currentPreset, currentName);
+            failed = ! library.saveXml (*abStored, currentPreset, currentName);
         abStored.reset();
         abOnSaved = false;
     }
@@ -525,8 +544,25 @@ void MainComponent::keepEdits()
     // unsaved edits are kept with the preset they belong to (like a hardware unit set to auto-save); a default chain
     // that is still being placed is not an edit
     if (autoSave && engine.isDirty() && ! engine.isLoading() && defaultChainBlocks == 0)
+    {
         if (library.save (engine, currentPreset, currentName))
             Logger::writeToLog ("Saved edits of " + PresetLibrary::shortLocation (currentPreset) + " before switching");
+        else
+            failed = true;
+    }
+
+    if (failed)
+    {
+        // the change goes on (nobody wants to be stuck on a preset on stage); shown after its own messages
+        const auto text = "The edits of " + PresetLibrary::shortLocation (currentPreset) + "  " + currentName
+                              + " could not be saved (disk full?). The preset is as it was last saved.";
+        Logger::writeToLog (text);
+        MessageManager::callAsync ([safe = SafePointer<MainComponent> (this), text]
+        {
+            if (safe != nullptr)
+                safe->view->showMessage (text, 12000);
+        });
+    }
 
     defaultChainBlocks = 0;
 }
@@ -685,7 +721,7 @@ void MainComponent::savePresetAt (int index)
     }
     else
     {
-        view->showMessage ("Could not save to " + library.fileFor (index).getFullPathName());
+        view->showMessage ("Could not save to " + library.fileFor (index).getFullPathName() + " (disk full?)", 8000);
     }
 
     updateHeader();
@@ -890,8 +926,10 @@ void MainComponent::exportChain()
         AppSettings::get().setLastChainDir (f.getParentDirectory());
         auto xml = engine.createXml();
         xml->setAttribute ("name", currentName);
-        if (xml->writeTo (f.withFileExtension (ChainFile::extension)))
+        if (ChainFile::writeXml (*xml, f.withFileExtension (ChainFile::extension)))
             view->showMessage ("Exported " + f.getFileName(), 3000);
+        else
+            view->showMessage ("Could not write " + f.withFileExtension (ChainFile::extension).getFullPathName() + " (disk full?)", 8000);
     });
 }
 

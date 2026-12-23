@@ -55,7 +55,9 @@ public:
     String getControlText (const ModuleControls::Control&, float normalised) const;
     /** Continuous changes are sent to the plugin immediately when the control is bound to a host parameter,
         otherwise only when 'isFinal' is true (the change then goes through the plugin state). */
-    void setControlValue (const ModuleControls::Control&, float normalised, bool isFinal);
+    /** Returns false if the value was not applied: a control that is set through the plugin's state (slow) only takes
+        final values. */
+    bool setControlValue (const ModuleControls::Control&, float normalised, bool isFinal);
 
     /** Applies many values at once: host parameters directly, everything else in ONE state edit (scene changes). */
     void setControlValues (const std::vector<std::pair<ModuleControls::Control, float>>&);
@@ -138,6 +140,10 @@ public:
     float getCpuLoad() const        { return cpuLoad.load(); }
     float takeOutputPeak (int channel) { return outPeaks[(size_t) jlimit (0, 1, channel)].exchange (0.0f); }
 
+    /** Message thread: true once if the plugin has sent broken audio (not a number / endless / absurdly loud). Such
+        blocks are replaced with the dry signal, so they do not silence or damage everything after them. */
+    bool takeBrokenAudio()          { return brokenAudio.load() == 1 && brokenAudio.exchange (2) == 1; }
+
     std::unique_ptr<XmlElement> createXml() const;
 
     //==============================================================================
@@ -198,6 +204,9 @@ private:
     std::atomic<bool> tailing { false };
     std::atomic<int64> tailSamples { 0 };
     void runInner (AudioBuffer<float>&, MidiBuffer&);
+    static bool isBroken (const AudioBuffer<float>&) noexcept;
+    void noteBrokenAudio() noexcept { int none = 0; brokenAudio.compare_exchange_strong (none, 1); }
+    std::atomic<int> brokenAudio { 0 };   // 0 = never, 1 = to be reported, 2 = reported (once per instance)
     AudioBuffer<float> dry;
 
     // the inner plugin reports latency changes here (any thread); handled on the message thread

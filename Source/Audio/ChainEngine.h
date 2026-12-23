@@ -455,6 +455,10 @@ private:
     std::array<int, numStomps> stomps {};
     std::vector<ExprMap> exprMaps;
     ExprMap learn;
+    std::map<std::pair<int, String>, float> exprPending;   // pedal values skipped by the 120 ms limit: block, knob -> value
+    bool exprFlushWaiting = false;
+    std::map<int, uint32> lastStateEdit;                   // block -> when the pedal last edited its state (ms)
+    void flushExpression();
     std::array<int, 128> lastCC = makeLastCC();
     static std::array<int, 128> makeLastCC()                     { std::array<int, 128> a; a.fill (-1); return a; }
 

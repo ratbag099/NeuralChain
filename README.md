@@ -15,11 +15,16 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
   IRs with one name apart. A loop that cannot be saved (disk full) gives an error. Accents in preset names stay.
   Changes made in a plugin's own window count as edits also when the window is closed with the
   NeuralChain button, or is still open when you change presets.
+  A full disk no longer cuts a preset file short (the old one stays, with a message), and a preset that is moved onto
+  another one replaces it only once the move has worked.
 - **Fixes: on stage.** Changing presets no longer moves the click's beat 1 or the level of the preset that is still
   playing. A block no longer passes only the dry signal after a delay / reverb was switched off just before a preset
   change. Saving a loop does not interrupt it. NAM / IR blocks do not keep the previous preset's file when
   their own is missing, and the preset change waits (2 s at most) for a NAM capture to load. PREV / NEXT SONG pass over songs without presets. A foot controller that is
-  unplugged and plugged in again works without a restart.
+  unplugged and plugged in again works without a restart. A knob on an expression pedal ends where the pedal stops,
+  the tempo taken from a loop stays when you change presets, and a plugin that sends broken audio is skipped (with a
+  message) instead of silencing the chain. The latency display counts lanes and INPUT 2 correctly, and a recording
+  ends cleanly if the sample rate changes.
 - **Fix: footswitches one to the right after importing a session.** The session carried "footswitch CCs set" but
   not the CCs, so a Live Logic that sends CC 1-6 was pinned to CC 0-5 (switch 1 acted as 2 ...). Sessions now carry
   the six CCs, the flag alone is not imported, and pressing switch 6 once fixes a unit that is still on CC 0-5.

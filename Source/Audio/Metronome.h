@@ -49,6 +49,9 @@ public:
     /** The global copy in the app settings. */
     void loadFromSettings();
     void saveToSettings() const;
+    /** Set by the engine: the loaded preset has its own metronome settings, so changes are not the global ones. */
+    void setFromPreset (bool b) noexcept        { fromPreset = b; }
+    bool isFromPreset() const noexcept          { return fromPreset.load(); }
 
     /** Where the click plays: 0 = the main output (mixed after the master level), 1 = outputs 3/4, 2 = 5/6, 3 = 7/8.
         Global (it depends on the audio interface), not stored in presets. */
@@ -90,7 +93,7 @@ private:
 
     void startVoice (Voice&, int beatInBar, double sampleRate) const;
 
-    std::atomic<bool> running { false };
+    std::atomic<bool> running { false }, fromPreset { false };
     std::atomic<int> beats { 4 }, sound { 0 };
     std::atomic<bool> accent { true }, restartBar { false };
     std::atomic<float> volume { 0.6f };

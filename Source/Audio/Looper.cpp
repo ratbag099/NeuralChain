@@ -115,6 +115,11 @@ String Looper::jam (const File& file, bool setTempo)
     if (auto error = load (file); error.isNotEmpty())
         return error;
 
+    // like TAP: the tempo is the global one from now on (every preset change goes back to the saved one), unless this
+    // preset has its own
+    if (setTempo && info.bpm > 0.0 && ! Metronome::get().isFromPreset())
+        Metronome::get().saveToSettings();
+
     pressMain();   // stopped -> play (waits for the bar when synced to the click)
     return {};
 }

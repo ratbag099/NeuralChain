@@ -1,4 +1,5 @@
 #include "Audio/SlotProcessor.h"
+#include <cstring>
 #include "Modules/NdspModel.h"
 #include "UI/ParamText.h"
 #include "Audio/Tempo.h"
@@ -479,16 +480,16 @@ String SlotProcessor::getControlText (const ModuleControls::Control& c, float no
     return String (normalised, 2);
 }
 
-void SlotProcessor::setControlValue (const ModuleControls::Control& c, float normalised, bool isFinal)
+bool SlotProcessor::setControlValue (const ModuleControls::Control& c, float normalised, bool isFinal)
 {
     if (auto* p = bound (c.attr))
     {
         p->setValueNotifyingHost (c.isToggle ? (normalised > 0.5f ? 1.0f : 0.0f) : normalised);
-        return;
+        return true;
     }
 
     if (! isFinal)
-        return;
+        return false;
 
     editModel ([&] (XmlElement& m)
     {
@@ -505,6 +506,7 @@ void SlotProcessor::setControlValue (const ModuleControls::Control& c, float nor
             node->setAttribute (c.attr, String (hint->min + normalised * (hint->max - hint->min), 4));
         }
     });
+    return true;
 }
 
 void SlotProcessor::setControlValues (const std::vector<std::pair<ModuleControls::Control, float>>& values)
@@ -857,6 +859,11 @@ void SlotProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
             dry.copyFrom (c, 0, buffer, c, 0, n);
         buffer.clear();
         runInner (buffer, midi);
+        if (isBroken (buffer))
+        {
+            buffer.clear();
+            noteBrokenAudio();
+        }
         for (int c = 0; c < buffer.getNumChannels(); ++c)
             buffer.addFrom (c, 0, dry, c, 0, n);
         bypassMix = 1.0f;
@@ -867,12 +874,9 @@ void SlotProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
     else if (inner != nullptr && ! (bypassMix >= 1.0f && target >= 1.0f))
     {
         const bool fading = bypassMix != target || bypassMix > 0.0f;
-        if (fading)
-        {
-            dry.setSize (buffer.getNumChannels(), n, false, false, true);
-            for (int c = 0; c < buffer.getNumChannels(); ++c)
-                dry.copyFrom (c, 0, buffer, c, 0, n);
-        }
+        dry.setSize (buffer.getNumChannels(), n, false, false, true);   // for the fade, or if the plugin fails
+        for (int c = 0; c < buffer.getNumChannels(); ++c)
+            dry.copyFrom (c, 0, buffer, c, 0, n);
 
         const auto t0 = Time::getHighResolutionTicks();
         runInner (buffer, midi);
@@ -880,6 +884,13 @@ void SlotProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
         const double elapsed = Time::highResolutionTicksToSeconds (Time::getHighResolutionTicks() - t0);
         const double budget = (double) n / jmax (1.0, getSampleRate());
         cpuLoad.store (cpuLoad.load() * 0.9f + (float) (elapsed / budget) * 0.1f);
+
+        if (isBroken (buffer))
+        {
+            for (int c = 0; c < buffer.getNumChannels(); ++c)
+                buffer.copyFrom (c, 0, dry, c, 0, n);
+            noteBrokenAudio();
+        }
 
         if (fading)
         {
@@ -912,6 +923,25 @@ void SlotProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
         if (m > outPeaks[(size_t) c].load())
             outPeaks[(size_t) c].store (m);
     }
+}
+
+bool SlotProcessor::isBroken (const AudioBuffer<float>& buffer) noexcept
+{
+    // compares the bits: infinity and NaN are above every normal number, and no compiler setting can optimise it away
+    static constexpr uint32 limit = 0x49742400;   // 1.0e6f (+120 dBFS)
+    uint32 highest = 0;
+    for (int c = 0; c < buffer.getNumChannels(); ++c)
+    {
+        const float* data = buffer.getReadPointer (c);
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+        {
+            uint32 bits;
+            std::memcpy (&bits, data + i, sizeof (bits));
+            bits &= 0x7fffffffu;
+            highest = bits > highest ? bits : highest;
+        }
+    }
+    return highest >= limit;
 }
 
 void SlotProcessor::runInner (AudioBuffer<float>& buffer, MidiBuffer& midi)

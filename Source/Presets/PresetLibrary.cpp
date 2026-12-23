@@ -1,4 +1,5 @@
 #include "Presets/PresetLibrary.h"
+#include "Presets/ChainFile.h"
 
 PresetLibrary::PresetLibrary (File directory) : dir (std::move (directory))
 {
@@ -92,7 +93,7 @@ bool PresetLibrary::saveXml (const XmlElement& chain, int index, const String& n
     for (auto* c : xml->getChildIterator())
         root.addChildElement (new XmlElement (*c));
 
-    if (! fileFor (index).replaceWithText (root.toString()))
+    if (! ChainFile::writeXml (root, fileFor (index)))
         return false;
 
     present[(size_t) index] = true;
@@ -179,7 +180,7 @@ bool PresetLibrary::setTags (int index, const StringArray& t)
     for (auto* c : xml->getChildIterator())
         root.addChildElement (new XmlElement (*c));
 
-    if (! fileFor (index).replaceWithText (root.toString()))
+    if (! ChainFile::writeXml (root, fileFor (index)))
         return false;
     tags[(size_t) index] = t;
     return true;
@@ -219,11 +220,35 @@ bool PresetLibrary::move (int from, int to)
     if (! exists (from) || ! isPositiveAndBelow (to, numPresets) || from == to)
         return false;
 
-    if (exists (to) && ! remove (to))   // the one it replaces can be restored from the recycle bin
-        return false;
+    // the one it replaces goes to the recycle bin; a copy stays until the move has worked
+    const auto target = fileFor (to);
+    const bool replaces = exists (to);
+    const auto oldName = names[(size_t) to];
+    const auto oldTags = tags[(size_t) to];
+    const auto backup = replaces ? target.getSiblingFile (target.getFileName() + ".backup").getNonexistentSibling() : File();
 
-    if (! fileFor (from).moveFileTo (fileFor (to)))
+    if (replaces)
+    {
+        if (! target.copyFileTo (backup) || ! backup.hasIdenticalContentTo (target) || ! remove (to))
+        {
+            backup.deleteFile();
+            return false;
+        }
+    }
+
+    if (! fileFor (from).moveFileTo (target))
+    {
+        if (replaces && backup.moveFileTo (target))
+        {
+            present[(size_t) to] = true;
+            names[(size_t) to] = oldName;
+            tags[(size_t) to] = oldTags;
+        }
         return false;
+    }
+
+    if (replaces)
+        backup.deleteFile();
 
     present[(size_t) to] = true;
     names[(size_t) to] = names[(size_t) from];

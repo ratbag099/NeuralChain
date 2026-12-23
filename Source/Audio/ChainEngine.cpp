@@ -301,12 +301,31 @@ void ChainEngine::setPath2Enabled (bool on)
 
 int ChainEngine::getTotalLatencySamples() const
 {
-    // the graph delays the shorter branch of a split lane to match the longer one, so the longer branch counts
-    int rows[2] = { 0, 0 };
-    for (auto& b : blocks)
-        if (b.pos.path == 0 && isPositiveAndBelow (b.pos.row, 2))
-            rows[b.pos.row] += b.proc->getLatencySamples();
-    return jmax (rows[0], rows[1]);
+    // the graph delays the shorter side wherever signals meet (the two branches of a lane, the two paths), so the
+    // longer one counts; the blocks before and after a lane add to both of its branches
+    int longest = 0;
+    for (int path = 0; path < numPaths; ++path)
+    {
+        if (! isPathEnabled (path))
+            continue;
+
+        const auto lane = getLane (path);
+        int common = 0, branches[2] = { 0, 0 };
+        for (auto& b : blocks)
+        {
+            if (b.pos.path != path || b.proc == nullptr)
+                continue;
+            const int latency = b.proc->getLatencySamples();
+            if (b.pos.row == 1)
+                branches[1] += latency;
+            else if (lane.active && b.pos.col >= lane.from && b.pos.col <= lane.to)
+                branches[0] += latency;
+            else
+                common += latency;
+        }
+        longest = jmax (longest, common + jmax (branches[0], branches[1]));
+    }
+    return longest;
 }
 
 float ChainEngine::getTotalPluginCpu() const
@@ -1513,6 +1532,7 @@ void ChainEngine::resetScenes()
     currentScene = 0;
     stomps.fill (0);
     exprMaps.clear();
+    exprPending.clear();
     learn = {};
 }
 
@@ -1841,7 +1861,6 @@ bool ChainEngine::handleExpressionCC (int cc, int value)
     }
 
     bool used = false;
-    static std::map<int, uint32> lastStateEdit;
 
     for (auto& m : exprMaps)
     {
@@ -1860,11 +1879,38 @@ bool ChainEngine::handleExpressionCC (int cc, int value)
         if (final)
             lastStateEdit[m.blockId] = now;
 
-        p->setControlValue (*c, v, final);
+        // a value that is skipped now is applied a moment later, unless a newer one is: the knob ends where the pedal stops
+        const std::pair<int, String> knob { m.blockId, m.key };
+        if (p->setControlValue (*c, v, final))
+            exprPending.erase (knob);
+        else
+            exprPending[knob] = v;
         used = true;
     }
 
+    if (! exprPending.empty() && ! exprFlushWaiting)
+    {
+        exprFlushWaiting = true;
+        WeakReference<ChainEngine> weak (this);
+        Timer::callAfterDelay (130, [weak] { if (auto* self = weak.get()) self->flushExpression(); });
+    }
+
     return used;
+}
+
+void ChainEngine::flushExpression()
+{
+    exprFlushWaiting = false;
+    const auto pending = std::move (exprPending);
+    exprPending.clear();
+
+    for (auto& [knob, v] : pending)
+        if (auto* p = byId (knob.first))
+            if (auto c = p->findControl (knob.second))
+            {
+                lastStateEdit[knob.first] = Time::getMillisecondCounter();
+                p->setControlValue (*c, v, true);
+            }
 }
 
 //==============================================================================
@@ -1876,6 +1922,7 @@ void ChainEngine::setMetronomeInPreset (bool on)
         return;
 
     metInPreset = on;
+    Metronome::get().setFromPreset (on);
     if (on)
     {
         presetMet = Metronome::get().getSettings();
@@ -2069,12 +2116,14 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
         presetMet.sound = m->getIntAttribute ("sound", 0);
         hasPresetMet = true;
         metInPreset = true;
+        Metronome::get().setFromPreset (true);
         Metronome::get().applySettings (presetMet);
     }
     else
     {
         hasPresetMet = false;
         metInPreset = false;
+        Metronome::get().setFromPreset (false);
         Metronome::get().loadFromSettings();
     }
 

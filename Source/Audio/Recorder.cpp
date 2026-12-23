@@ -53,11 +53,15 @@ String Recorder::start()
 
     auto threaded = std::make_unique<AudioFormatWriter::ThreadedWriter> (w.release(), thread, (int) (rate * 2.0));
     written = 0;
+    fileRate = rate;
+    rateChanged = false;
     {
         const SpinLock::ScopedLockType sl (writerLock);
         writer = std::move (threaded);
     }
     recording = true;
+    if (sr.load() != rate)
+        rateChanged = true;   // changed while the file was being created
     return {};
 }
 
@@ -74,9 +78,18 @@ void Recorder::stop()
     old.reset();   // flushes the rest and closes the file
 }
 
+bool Recorder::finishIfRateChanged()
+{
+    if (! recording.load() || ! rateChanged.load())
+        return false;
+
+    stop();
+    return true;
+}
+
 void Recorder::process (const AudioBuffer<float>& buffer)
 {
-    if (! recording.load())
+    if (! recording.load() || rateChanged.load())
         return;
 
     const SpinLock::ScopedTryLockType tl (writerLock);
