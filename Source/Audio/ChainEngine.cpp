@@ -929,6 +929,7 @@ void ChainEngine::parkSpare (Block b)
         return;
     }
 
+    b.proc->stopTail();            // its next block must not start as a ringing delay / reverb (dry signal only)
     b.proc->setBypassed (true);    // stays in the graph, unconnected and asleep: no CPU, only memory
     b.id = 0;
     spares.push_back (b);
@@ -1469,6 +1470,7 @@ void ChainEngine::clearChain()
     cancelPrefetches();
     pendingLoads = 0;
     reclaimPending();
+    pendingLevels = nullptr;
     loadingPreset = false;
     promoting.clear();
     toPrepare.clear();
@@ -2016,15 +2018,38 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
 
     beginLoad();
 
-    inputs[0]->setGainDb ((float) xml.getDoubleAttribute ("inputGainDb", 0.0));
-    inputs[0]->setInputMode (xml.getIntAttribute ("inputMode", StageProcessor::stereo));
-    inputs[1]->setGainDb ((float) xml.getDoubleAttribute ("input2GainDb", 0.0));
-    if (! gateGlobal)
+    setLevels ([this,
+                in1 = (float) xml.getDoubleAttribute ("inputGainDb", 0.0),
+                mode = xml.getIntAttribute ("inputMode", StageProcessor::stereo),
+                in2 = (float) xml.getDoubleAttribute ("input2GainDb", 0.0),
+                gateOn = xml.getBoolAttribute ("gateOn", true),
+                gateDb = (float) xml.getDoubleAttribute ("gateThresholdDb", -60.0),
+                master = (float) xml.getDoubleAttribute ("masterGainDb", 0.0),
+                paths = [&xml]
+                {
+                    struct Level { int path; float gainDb, pan; };
+                    std::vector<Level> out;
+                    for (auto* e : xml.getChildWithTagNameIterator ("Path"))
+                        if (const int p = e->getIntAttribute ("index"); isPositiveAndBelow (p, (int) numPaths))
+                            out.push_back ({ p, (float) e->getDoubleAttribute ("gainDb", 0.0), (float) e->getDoubleAttribute ("pan", 0.0) });
+                    return out;
+                }()]
     {
-        inputs[0]->setGateEnabled (xml.getBoolAttribute ("gateOn", true));
-        inputs[0]->setGateThresholdDb ((float) xml.getDoubleAttribute ("gateThresholdDb", -60.0));
-    }
-    masterProc->setGainDb ((float) xml.getDoubleAttribute ("masterGainDb", 0.0));
+        inputs[0]->setGainDb (in1);
+        inputs[0]->setInputMode (mode);
+        inputs[1]->setGainDb (in2);
+        if (! gateGlobal)
+        {
+            inputs[0]->setGateEnabled (gateOn);
+            inputs[0]->setGateThresholdDb (gateDb);
+        }
+        masterProc->setGainDb (master);
+        for (auto& l : paths)
+        {
+            pathOut[(size_t) l.path]->setGainDb (l.gainDb);
+            pathOut[(size_t) l.path]->setPan (l.pan);
+        }
+    });
     if (! transposeGlobal)
         transpose = xml.getIntAttribute ("transpose", 0);
     path2Enabled = xml.getBoolAttribute ("path2", false);
@@ -2058,10 +2083,9 @@ String ChainEngine::loadFromXml (const XmlElement& xml)
         const int p = e->getIntAttribute ("index");
         if (isPositiveAndBelow (p, numPaths))
         {
-            pathOut[(size_t) p]->setGainDb ((float) e->getDoubleAttribute ("gainDb", 0.0));
+            // the new preset's own side, not heard yet (path level and pan: setLevels above)
             liveLane (p, 0)->setGainDb ((float) e->getDoubleAttribute ("laneA", -3.0));
             liveLane (p, 1)->setGainDb ((float) e->getDoubleAttribute ("laneB", -3.0));
-            pathOut[(size_t) p]->setPan ((float) e->getDoubleAttribute ("pan", 0.0));
         }
     }
 
@@ -2215,12 +2239,23 @@ String ChainEngine::importPluginPreset (const File& file, const std::vector<Modu
     beginLoad();
     path2Enabled = false;
 
-    // globals of the preset: gate, transpose (the doubler stays on the amp block)
-    if (! gateGlobal)
+    // globals of the preset: gate, transpose (the doubler stays on the amp block). Its own input / output gain becomes
+    // the chain's input level and master level (not the first / last block's gain), so the whole chain sits where the
+    // plugin puts it - and a preset without them starts at 0 dB
+    setLevels ([this,
+                gateOn = (bool) NdspModel::presetGlobal (app, "gateActive", true),
+                gateDb = (float) (double) NdspModel::presetGlobal (app, "gateThreshold", -60.0),
+                in = jlimit (-24.0f, 24.0f, (float) (double) NdspModel::presetGlobal (app, "inputGain", 0.0)),
+                master = jlimit (-60.0f, 12.0f, (float) (double) NdspModel::presetGlobal (app, "outputGain", 0.0))]
     {
-        inputs[0]->setGateEnabled ((bool) NdspModel::presetGlobal (app, "gateActive", true));
-        inputs[0]->setGateThresholdDb ((float) (double) NdspModel::presetGlobal (app, "gateThreshold", -60.0));
-    }
+        if (! gateGlobal)
+        {
+            inputs[0]->setGateEnabled (gateOn);
+            inputs[0]->setGateThresholdDb (gateDb);
+        }
+        inputs[0]->setGainDb (in);
+        masterProc->setGainDb (master);
+    });
     if (! transposeGlobal)
         transpose = jlimit (-24, 24, (int) NdspModel::presetGlobal (app, "transpose", 0));
 
@@ -2237,11 +2272,6 @@ String ChainEngine::importPluginPreset (const File& file, const std::vector<Modu
         items->push_back (std::move (item));
     }
 
-    // the preset's own input / output gain becomes the chain's input level and master level (not the first / last
-    // block's gain), so the whole chain sits where the plugin puts it - and a preset without them starts at 0 dB
-    inputs[0]->setGainDb (jlimit (-24.0f, 24.0f, (float) (double) NdspModel::presetGlobal (app, "inputGain", 0.0)));
-    masterProc->setGainDb (jlimit (-60.0f, 12.0f, (float) (double) NdspModel::presetGlobal (app, "outputGain", 0.0)));
-
     int sw = 0;
     for (auto& item : *items)
         if (ModuleTypes::isPedal (item.spec.role) && sw < numStomps)
@@ -2255,10 +2285,36 @@ String ChainEngine::importPluginPreset (const File& file, const std::vector<Modu
     return {};
 }
 
+void ChainEngine::setLevels (std::function<void()> apply)
+{
+    if (outgoing.empty())
+        apply();
+    else
+        pendingLevels = std::move (apply);
+}
+
+bool ChainEngine::isWaitingForCaptures()
+{
+    const bool loading = std::any_of (blocks.begin(), blocks.end(), [] (const Block& b)
+    {
+        auto* n = dynamic_cast<NativeBlock*> (b.proc->getInner());
+        return n != nullptr && n->isLoadingFile();
+    });
+    if (! loading)
+        return false;
+
+    const double now = Time::getMillisecondCounterHiRes();
+    if (captureWaitStart <= 0.0)
+        captureWaitStart = now;
+    return now - captureWaitStart < 2000.0;
+}
+
 void ChainEngine::beginLoad()
 {
     ++generation;
     pendingLoads = 0;
+    pendingLevels = nullptr;
+    captureWaitStart = 0.0;
     reclaimPending();
 
     const bool wasBuilding = loadingPreset && ! outgoing.empty();   // a gapless change that had not finished
@@ -2490,6 +2546,10 @@ void ChainEngine::finishLoad()
     dirty = dirtyAfterLoad;
     dirtyAfterLoad = false;
 
+    if (pendingLevels)
+        pendingLevels();
+    pendingLevels = nullptr;
+
     if (! outgoing.empty())
         startCrossfade();
     else
@@ -2513,6 +2573,18 @@ void ChainEngine::loadNext (std::shared_ptr<std::vector<LoadItem>> items, size_t
 
     if (index >= items->size())
     {
+        // a NAM capture loads in the background: the old preset plays on until it is there
+        if (isWaitingForCaptures())
+        {
+            WeakReference<ChainEngine> weak (this);
+            Timer::callAfterDelay (10, [weak, items, index, gen]
+            {
+                if (auto* self = weak.get())
+                    self->loadNext (items, index, gen);
+            });
+            return;
+        }
+
         finishLoad();
         return;
     }

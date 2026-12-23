@@ -354,6 +354,12 @@ private:
 
     void loadNext (std::shared_ptr<std::vector<LoadItem>>, size_t index, int gen);
     void beginLoad();                                   // current blocks -> reuse pool
+    /** Input, gate, path and master levels belong to both presets of a gapless change: set at once if nothing plays,
+        else when the new preset takes over (finishLoad), so the old one does not jump in level. */
+    void setLevels (std::function<void()> apply);
+    std::function<void()> pendingLevels;
+    bool isWaitingForCaptures();                        // NAM files still loading in the new preset (2 s at most)
+    double captureWaitStart = 0.0;
     void startLoad (std::shared_ptr<std::vector<LoadItem>>);
     void assignReuse (std::vector<LoadItem>&);
     void reclaimPending();                              // unplaced reuse instances of an interrupted load -> pool

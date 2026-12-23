@@ -91,6 +91,8 @@ public:
     Setlists* setlists = nullptr;
     /** SETLIST mode: the song on switches 1-4 (the one playing, or the first). -1 = empty setlist. */
     int getShownSong() const;
+    /** PREV (-1) / NEXT (+1) SONG: the nearest song with a preset (songs without one are passed over), -1 = none. */
+    int getSongBeside (int direction) const;
     /** Called when SETLIST mode is entered (the app preloads the song's presets). */
     std::function<void()> onSetlistMode;
 
@@ -136,6 +138,13 @@ private:
 
     AudioDeviceManager& deviceManager;
     ChainEngine& engine;
+
+    // a controller plugged in (again) while the app runs
+    void inputDevicesChanged();
+    Array<MidiDeviceInfo> knownInputs;             // the devices at the last change
+    std::atomic<bool> devicesChanged { false };    // set on any thread, handled on the message thread
+    MidiDeviceListConnection deviceListConnection;
+
     Config config;
     Mode mode = Mode::scenes;
     int browseBank = 0;

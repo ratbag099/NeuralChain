@@ -141,9 +141,20 @@ void NativeBlock::setStateInformation (const void* data, int size)
             if (xml->hasAttribute (r->getParameterID()))
                 r->setValueNotifyingHost (r->convertTo0to1 ((float) xml->getDoubleAttribute (r->getParameterID())));
 
-    const File f (xml->getStringAttribute ("file"));
-    if (usesFile() && f.getFullPathName().isNotEmpty() && f != file)
+    if (! usesFile())
+        return;
+
+    // another preset's block: never play on with the file of the block this instance was before
+    const auto path = xml->getStringAttribute ("file");
+    if (path.isEmpty())
+    {
+        unloadFile();
+    }
+    else if (const File f (path); f != file)
+    {
+        unloadFile();
         loadFile (f);
+    }
 }
 
 //==============================================================================
@@ -182,6 +193,22 @@ NamBlock::~NamBlock()
     model.reset();
 }
 
+void NamBlock::unloadFile()
+{
+    NativeBlock::unloadFile();
+    ++loadGeneration;   // a load that is still running is dropped
+    loading = false;
+
+    std::unique_ptr<nam::DSP> old;
+    {
+        const SpinLock::ScopedLockType sl (modelLock);
+        old = std::move (model);
+    }
+    setLatencySamples (0);
+    setStatus ("No capture loaded");
+    old.reset();   // freed here, not on the audio thread
+}
+
 void NamBlock::loadFile (const File& f)
 {
     file = f;
@@ -189,11 +216,14 @@ void NamBlock::loadFile (const File& f)
    #if NEURALCHAIN_WITH_NAM
     if (! f.existsAsFile())
     {
+        unloadFile();
+        file = f;   // kept: the preset still names its capture
         setStatus ("Capture not found: " + f.getFileName());
         return;
     }
 
     setStatus ("Loading " + f.getFileNameWithoutExtension() + " ...");
+    loading = true;
     const int gen = ++loadGeneration;
     const int block = maxBlock;
     const double deviceRate = sr;
@@ -237,12 +267,14 @@ void NamBlock::loadFile (const File& f)
 
             if (*shared == nullptr)
             {
+                self->loading = false;
                 self->setStatus ("Could not load " + f.getFileName() + (error.isNotEmpty() ? ": " + error : String()));
                 Logger::writeToLog ("NAM: could not load " + f.getFullPathName() + " " + error);
                 return;
             }
 
             self->install (std::move (*shared), f, rate, loud);
+            self->loading = false;
         });
     });
    #else
@@ -346,6 +378,10 @@ void NamBlock::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             if (normalise->get() && hasLoudness)
                 gOut *= (float) Decibels::decibelsToGain (targetLoudnessDb - loudness);
         }
+        else if (loading.load())
+        {
+            std::fill (mono.begin(), mono.begin() + n, 0.0f);   // silent, not the bare guitar, until the amp is there
+        }
        #endif
 
         for (auto& f : tone)
@@ -381,12 +417,20 @@ IrBlock::IrBlock() : NativeBlock (Kind::ir)
     highCut = hzParam ("highCut", "High Cut", 2000.0f, 20000.0f, 12000.0f);
 }
 
+void IrBlock::unloadFile()
+{
+    NativeBlock::unloadFile();
+    hasIr = false;
+    setStatus ("No IR loaded");
+}
+
 void IrBlock::loadFile (const File& f)
 {
     file = f;
 
     if (! f.existsAsFile())
     {
+        hasIr = false;
         setStatus ("IR not found: " + f.getFileName());
         return;
     }
@@ -415,7 +459,7 @@ void IrBlock::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     const int n = buffer.getNumSamples();
     const int numCh = jmin (2, buffer.getNumChannels());
 
-    if (hasIr)
+    if (hasIr.load())
     {
         dsp::AudioBlock<float> block (buffer.getArrayOfWritePointers(), (size_t) numCh, (size_t) n);
         convolution.process (dsp::ProcessContextReplacing<float> (block));

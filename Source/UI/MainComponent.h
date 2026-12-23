@@ -40,6 +40,7 @@ private:
     void rebuildCatalog();
     void updateWarmPlugins();
     void ensureDefaultChain();
+    int defaultChainBlocks = 0;   // > 0 while the default chain is being placed: how many blocks it gets
 
     // presets
     void loadPreset (int index);
@@ -54,6 +55,10 @@ private:
     void renamePreset();
     void newPreset();
     void importChain();
+    /** Before another chain replaces this one: unsaved edits go into the preset they belong to (if autosave is on). */
+    void keepEdits();
+    /** Slot for a new or imported chain: the current one if it is empty, else the next empty one (-1: all used). */
+    int slotForNewChain() const;
     void exportChain();
     void exportSession();
     void importSession();

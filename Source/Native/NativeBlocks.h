@@ -27,6 +27,10 @@ public:
 
     /** Loads the file in the background; the block keeps playing the old one until the new one is ready. */
     virtual void loadFile (const File&) {}
+    /** Lets the file go: the block passes its signal through until another one is loaded. */
+    virtual void unloadFile()                                { file = File(); }
+    /** True while a capture is being read in the background. */
+    bool isLoadingFile() const noexcept                      { return loading.load(); }
     File getFile() const                                     { return file; }
     /** "Loading ...", "No capture loaded", "Mesa Rectifier - 48 kHz", an error ... */
     String getStatus() const;
@@ -65,6 +69,7 @@ protected:
     File file;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
     int loadGeneration = 0;
+    std::atomic<bool> loading { false };
 
 private:
     mutable CriticalSection statusLock;
@@ -81,6 +86,7 @@ public:
     ~NamBlock() override;
 
     void loadFile (const File&) override;
+    void unloadFile() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -115,6 +121,7 @@ public:
     IrBlock();
 
     void loadFile (const File&) override;
+    void unloadFile() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override                         { convolution.reset(); }
@@ -126,7 +133,7 @@ private:
     std::array<IIRFilter, 4> filters;   // low cut L/R, high cut L/R
     float lastLow = -1.0f, lastHigh = -1.0f, lastLevel = 1.0f;
     double sr = 48000.0;
-    bool hasIr = false;
+    std::atomic<bool> hasIr { false };
 };
 
 //==============================================================================

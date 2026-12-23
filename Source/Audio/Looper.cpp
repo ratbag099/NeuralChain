@@ -173,6 +173,7 @@ void Looper::publishUndo()
 
 void Looper::prepare (double sampleRate, int)
 {
+    const ScopedLock al (allocLock);
     const SpinLock::ScopedLockType sl (bufferLock);
     if (sampleRate <= 0.0 || (sampleRate == sr && capacity > 0))
         return;
@@ -187,6 +188,7 @@ void Looper::setMaxSeconds (double seconds)
         return;
 
     maxSecs = seconds;
+    const ScopedLock al (allocLock);
     const SpinLock::ScopedLockType sl (bufferLock);
     if (sr > 0.0)
         allocate (sr, seconds);   // the audio thread skips blocks while this runs
@@ -590,7 +592,8 @@ void Looper::process (AudioBuffer<float>& buffer, bool audible, double ppqStart)
         take (scope.startIndex2, scope.blockSize2);
     }
 
-    doCleaning (16384);
+    if (! saving.load())
+        doCleaning (16384);
 
     if (n <= 0 || numCh <= 0)
         return;
@@ -781,10 +784,22 @@ String Looper::save (const File& file)
     AudioBuffer<float> copy;
     double rate = 0.0;
     {
-        const SpinLock::ScopedLockType sl (bufferLock);
-        const int len = loopLength.load();
+        // the loop keeps playing: bufferLock is held only for a moment, which also waits for the running block to
+        // end - after it, no layer is folded or cleared until 'saving' is off again
+        const ScopedLock al (allocLock);
+        saving = true;
+        int len = 0;
+        std::array<bool, numLayers> on {};
+        {
+            const SpinLock::ScopedLockType sl (bufferLock);
+            len = loopLength.load();
+            on = layerOn;
+        }
         if (len <= 0)
+        {
+            saving = false;
             return "There is no loop to save.";
+        }
 
         rate = sr;
         copy.setSize (2, len);
@@ -792,9 +807,10 @@ String Looper::save (const File& file)
         {
             copy.copyFrom (c, 0, base, c, 0, len);
             for (int k = 0; k < numLayers; ++k)
-                if (layerOn[(size_t) k])   // a layer being folded in is still on: the loop as you hear it
+                if (on[(size_t) k])   // a layer being folded in is still on: the loop as you hear it
                     copy.addFrom (c, 0, layers[(size_t) k], c, 0, len);
         }
+        saving = false;
     }
 
     // a whole-bar loop carries its tempo: bars x beats per bar over its exact length
@@ -815,14 +831,30 @@ String Looper::save (const File& file)
         meta.set (WavAudioFormat::acidTempo, String ((double) (numBars * perBar) * 60.0 / seconds, 4));
     }
 
+    // written to a temporary file and checked: a full disk gives an error, and never costs an older file
+    const auto failed = "Could not write " + file.getFullPathName() + " - is the disk full?";
     file.getParentDirectory().createDirectory();
-    file.deleteFile();
-    WavAudioFormat wav;
-    std::unique_ptr<AudioFormatWriter> writer (wav.createWriterFor (new FileOutputStream (file), rate, 2, 24, meta, 0));
-    if (writer == nullptr)
-        return "Could not write " + file.getFullPathName();
+    TemporaryFile temp (file);
+    {
+        auto stream = std::make_unique<FileOutputStream> (temp.getFile());
+        if (! stream->openedOk())
+            return failed;
 
-    writer->writeFromAudioSampleBuffer (copy, 0, copy.getNumSamples());
+        WavAudioFormat wav;
+        std::unique_ptr<AudioFormatWriter> writer (wav.createWriterFor (stream.get(), rate, 2, 24, meta, 0));
+        if (writer == nullptr)
+            return failed;
+
+        auto* out = stream.release();   // the writer owns it now
+        if (! writer->writeFromAudioSampleBuffer (copy, 0, copy.getNumSamples()) || ! writer->flush())
+            return failed;
+        out->flush();
+        if (out->getStatus().failed())
+            return failed;
+    }
+
+    if (temp.getFile().getSize() < (int64) copy.getNumSamples() * 6 || ! temp.overwriteTargetFileWithTemporary())   // 2 x 24 bit
+        return failed;
     return {};
 }
 

@@ -28,17 +28,25 @@ void PresetLibrary::rescan()
         const auto f = fileFor (i);
         present[(size_t) i] = f.existsAsFile();
         names[(size_t) i] = {};
+        tags[(size_t) i] = {};
 
         if (present[(size_t) i])
         {
             // the name is an attribute of the root element: read only the start of the file
             FileInputStream in (f);
-            const auto head = in.readString().substring (0, 600);
+            const auto head = in.readString().substring (0, 4000);
             auto name = head.fromFirstOccurrenceOf ("name=\"", false, false).upToFirstOccurrenceOf ("\"", false, false);
             if (name.isEmpty())
                 if (auto xml = parseXML (f))
                     name = xml->getStringAttribute ("name");
-            auto unescape = [] (const String& t) { return t.replace ("&quot;", "\"").replace ("&apos;", "'").replace ("&lt;", "<").replace ("&gt;", ">").replace ("&amp;", "&"); };
+            // JUCE writes accents and the like as &#233; - let its own parser read the text back
+            auto unescape = [] (const String& t) -> String
+            {
+                if (t.containsChar ('&'))
+                    if (auto xml = parseXML ("<t v=\"" + t + "\"/>"))
+                        return xml->getStringAttribute ("v");
+                return t;
+            };
             name = unescape (name);
             names[(size_t) i] = name.isNotEmpty() ? name : String ("Untitled");
             if (head.contains (" tags=\""))

@@ -40,6 +40,11 @@ PropertiesFile& AppSettings::file()
     return *props.getUserSettings();
 }
 
+File AppSettings::getSettingsFile()
+{
+    return file().getFile();
+}
+
 File AppSettings::getDataDir() const
 {
     return File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile ("NeuralChain");

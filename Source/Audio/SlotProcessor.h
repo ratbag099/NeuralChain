@@ -127,6 +127,8 @@ public:
     /** Spillover for scenes: a delay / reverb switched off keeps ringing (silence in, its tail over the dry signal). */
     static inline std::atomic<bool> tailSpillEnabled { true };
     bool isTailing() const          { return tailing.load(); }
+    /** Ends a tail that is ringing out: the instance gets another job (reuse, spare, shared). */
+    void stopTail()                 { tailing = false; }
     bool isBypassed() const         { return bypassed.load(); }
     void setInputGainDb (float db)  { inGainDb = db; }
     void setOutputGainDb (float db) { outGainDb = db; }

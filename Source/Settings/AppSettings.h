@@ -14,6 +14,7 @@ public:
     File getPluginCacheFile() const;
     File getDeadMansFile() const;
     File getAutosaveFile() const;
+    File getSettingsFile();   // where JUCE keeps settings.xml (on Linux not in the data folder)
     File getIgnoredPluginsFile() const;
     File getCrashDir() const;
     File getSessionLockFile() const;

@@ -158,7 +158,9 @@ private:
     std::array<double, 64> commandTimes {};   // ms, when pressed
     SpinLock postLock;
 
-    SpinLock bufferLock;   // held by load / save on the message thread; the audio thread skips a block meanwhile
+    SpinLock bufferLock;   // held by load on the message thread; the audio thread skips a block meanwhile
+    CriticalSection allocLock;           // the buffers are not reallocated while save copies them (never the audio thread)
+    std::atomic<bool> saving { false };  // folding / clearing layers waits, so save sees every overdub exactly once
 
     AudioBuffer<float> base;
     std::array<AudioBuffer<float>, numLayers> layers;

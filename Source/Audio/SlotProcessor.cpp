@@ -265,6 +265,9 @@ void SlotProcessor::attachGuest (SlotProcessor& g)
     if (g.host != nullptr)
         g.host->detachGuest (g);
 
+    stopTail();
+    g.stopTail();
+
     // a fast host bypass cannot be used inside a group (it would bypass every member): "off" becomes off inside
     for (auto* s : { this, &g })
         if (s->bypassed.load())
@@ -706,6 +709,7 @@ void SlotProcessor::adoptModule (const ModuleSpec& newSpec, const MemoryBlock& s
         inner->setStateInformation (state.getData(), (int) state.getSize());
 
     refreshModel();
+    stopTail();
     sleepCounter = 0;
     offInside = false;
 

@@ -98,6 +98,18 @@ namespace SessionFile
 
         String plural (int n, const String& word)    { return String (n) + " " + word + (n == 1 ? "" : "s"); }
 
+        /** Copies and compares: a full disk can leave a short copy without an error. */
+        bool copyChecked (const File& from, const File& to)
+        {
+            return from.copyFileTo (to) && from.hasIdenticalContentTo (to);
+        }
+
+        String& importProblem()
+        {
+            static String text;
+            return text;
+        }
+
         bool copyDirFiles (const File& from, const File& to, const String& pattern)
         {
             if (! from.isDirectory())
@@ -105,7 +117,7 @@ namespace SessionFile
             to.createDirectory();
             bool ok = true;
             for (auto& f : from.findChildFiles (File::findFiles, false, pattern))
-                ok = f.copyFileTo (to.getChildFile (f.getFileName())) && ok;
+                ok = copyChecked (f, to.getChildFile (f.getFileName())) && ok;
             return ok;
         }
     }
@@ -241,6 +253,8 @@ namespace SessionFile
     }
 
     //==============================================================================
+    String getImportProblem()    { return importProblem(); }
+
     String applyPending()
     {
         const auto pending = pendingDir();
@@ -254,14 +268,26 @@ namespace SessionFile
             return "Session import: the unpacked session was not valid - nothing was changed";
         }
 
+        // until everything is written and checked, nothing that is here is touched
+        auto callOff = [&pending] (const String& why)
+        {
+            pending.deleteRecursively();
+            importProblem() = "The session was not imported: " + why + ". Your presets and settings were kept. "
+                              "Check the free disk space, then import it again.";
+            return importProblem();
+        };
+
         // 1) keep what is here now
+        AppSettings::get().save();
         const auto backup = dataDir().getChildFile ("backups")
                                      .getChildFile ("before-session-" + Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S"));
-        backup.createDirectory();
-        copyDirFiles (presetsDir(), backup.getChildFile ("presets"), "*.nchain");
-        for (auto f : { setlistsFile(), autosaveFile(), dataDir().getChildFile ("settings.xml") })
+        bool backedUp = backup.createDirectory().wasOk()
+                        && copyDirFiles (presetsDir(), backup.getChildFile ("presets"), "*.nchain");
+        for (auto f : { setlistsFile(), autosaveFile(), AppSettings::get().getSettingsFile() })
             if (f.existsAsFile())
-                f.copyFileTo (backup.getChildFile (f.getFileName()));
+                backedUp = copyChecked (f, backup.getChildFile (f.getFileName())) && backedUp;
+        if (! backedUp)
+            return callOff ("the backup of your current setup could not be written to " + backup.getFullPathName());
 
         // 2) captures into this computer's NAM / IR folders, remembering where each one was on the other computer
         std::map<String, String> moved;   // old full path -> new full path
@@ -275,21 +301,27 @@ namespace SessionFile
 
                 const auto folder = captureFolder (c->getStringAttribute ("kind") == "nam").getChildFile ("From session");
                 folder.createDirectory();
+
+                // a file with this name may be another capture (IRs often have the same size too): compare what is in it
                 auto dest = folder.getChildFile (src.getFileName());
-                if (dest.existsAsFile() && dest.getSize() != src.getSize())
-                    dest = dest.getNonexistentSibling();
-                if (dest.existsAsFile() || src.copyFileTo (dest))
+                for (int n = 2; dest.existsAsFile() && ! dest.hasIdenticalContentTo (src); ++n)
+                    dest = folder.getChildFile (src.getFileNameWithoutExtension() + " (" + String (n) + ")" + src.getFileExtension());
+
+                if (! dest.existsAsFile() && ! copyChecked (src, dest))
                 {
-                    moved[c->getStringAttribute ("path")] = dest.getFullPathName();
-                    ++numCaptures;
+                    dest.deleteFile();
+                    return callOff (src.getFileName() + " could not be written to " + folder.getFullPathName());
                 }
+
+                moved[c->getStringAttribute ("path")] = dest.getFullPathName();
+                ++numCaptures;
             }
 
         auto repoint = [&moved] (const File& src, const File& dest)
         {
             auto xml = parseXML (src);
             if (xml == nullptr)
-                return src.copyFileTo (dest);
+                return copyChecked (src, dest);
 
             forEachNativeState (*xml, [&moved] (XmlElement& block)
             {
@@ -299,26 +331,62 @@ namespace SessionFile
                 block.setAttribute ("file", it->second);
                 return true;
             });
-            return dest.replaceWithText (xml->toString());
+            return dest.replaceWithText (xml->toString()) && parseXML (dest) != nullptr;   // read back: is it complete?
         };
 
-        // 3) presets: the session's replace these (they are in the backup)
-        int numPresets = 0;
+        // 3) the session's presets, setlists and chain: first all written next to the old ones ...
+        const auto ready = pending.getChildFile ("ready");
+        ready.deleteRecursively();
+        const auto readyPresets = ready.getChildFile ("presets");
+        bool written = readyPresets.createDirectory().wasOk();
+
         const auto sessionPresets = pending.getChildFile ("presets");
+        for (auto& f : presetFiles (sessionPresets))
+            written = written && repoint (f, readyPresets.getChildFile (f.getFileName()));
+        if (const auto f = pending.getChildFile ("setlists.xml"); f.existsAsFile())
+            written = written && copyChecked (f, ready.getChildFile (f.getFileName()));
+        if (const auto f = pending.getChildFile ("autosave.nchain"); f.existsAsFile())
+            written = written && repoint (f, ready.getChildFile (f.getFileName()));
+        if (! written)
+            return callOff ("its presets could not be written");
+
+        // ... then moved into place (the old ones are in the backup)
+        int numPresets = 0;
+        bool replaced = true;
         if (sessionPresets.isDirectory())
         {
-            presetsDir().createDirectory();
+            replaced = presetsDir().createDirectory().wasOk();
+            for (auto& f : presetFiles (presetsDir()))
+                replaced = replaced && f.deleteFile();
+            for (auto& f : presetFiles (readyPresets))
+            {
+                replaced = replaced && f.moveFileTo (presetsDir().getChildFile (f.getFileName()));
+                ++numPresets;
+            }
+        }
+        if (const auto f = ready.getChildFile ("setlists.xml"); f.existsAsFile())
+            replaced = replaced && f.moveFileTo (setlistsFile());
+        if (const auto f = ready.getChildFile ("autosave.nchain"); f.existsAsFile())
+            replaced = replaced && f.moveFileTo (autosaveFile());
+
+        if (! replaced)
+        {
+            // half way: put everything back as it was
             for (auto& f : presetFiles (presetsDir()))
                 f.deleteFile();
-            for (auto& f : presetFiles (sessionPresets))
-                if (repoint (f, presetsDir().getChildFile (f.getFileName())))
-                    ++numPresets;
-        }
+            bool restored = copyDirFiles (backup.getChildFile ("presets"), presetsDir(), "*.nchain");
+            for (auto f : { setlistsFile(), autosaveFile() })
+                if (const auto old = backup.getChildFile (f.getFileName()); old.existsAsFile())
+                    restored = copyChecked (old, f) && restored;
 
-        if (const auto f = pending.getChildFile ("setlists.xml"); f.existsAsFile())
-            f.copyFileTo (setlistsFile());
-        if (const auto f = pending.getChildFile ("autosave.nchain"); f.existsAsFile())
-            repoint (f, autosaveFile());
+            const auto text = callOff ("its files could not be moved into place");
+            if (restored)
+                return text;
+
+            importProblem() = "The session import failed half way and your presets could not all be put back. "
+                              "They are safe in " + backup.getFullPathName();
+            return importProblem();
+        }
 
         // 4) settings
         int numSettings = 0;

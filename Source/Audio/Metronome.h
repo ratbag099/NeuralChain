@@ -32,7 +32,8 @@ public:
     void toggle()                               { running = ! running.load(); }
 
     int getBeats() const noexcept               { return beats.load(); }
-    void setBeats (int b)                       { beats = jlimit (2, 7, b); restartBar = true; }
+    /** The bar starts again only if the number changes: every preset change sets it, and beat 1 must stay put. */
+    void setBeats (int b)                       { b = jlimit (2, 7, b); if (beats.exchange (b) != b) restartBar = true; }
     bool getAccent() const noexcept             { return accent.load(); }
     void setAccent (bool a)                     { accent = a; }
     float getVolume() const noexcept            { return volume.load(); }

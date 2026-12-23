@@ -9,6 +9,15 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
 
 ## Changes since 0.16
 
+- **Fixes: presets and files.** NEW and Import .nchain go to an empty slot instead of the loaded preset's, a deleted
+  preset is not brought back by autosave, and empty slots no longer fill up with "New preset". A session import checks
+  its backup and every file before it replaces anything (and says so if it was called off), and keeps two different
+  IRs with one name apart. A loop that cannot be saved (disk full) gives an error. Accents in preset names stay.
+- **Fixes: on stage.** Changing presets no longer moves the click's beat 1 or the level of the preset that is still
+  playing. A block no longer passes only the dry signal after a delay / reverb was switched off just before a preset
+  change. Saving a loop does not interrupt it. NAM / IR blocks do not keep the previous preset's file when
+  their own is missing, and the preset change waits (2 s at most) for a NAM capture to load. PREV / NEXT SONG pass over songs without presets. A foot controller that is
+  unplugged and plugged in again works without a restart.
 - **Fix: footswitches one to the right after importing a session.** The session carried "footswitch CCs set" but
   not the CCs, so a Live Logic that sends CC 1-6 was pinned to CC 0-5 (switch 1 acted as 2 ...). Sessions now carry
   the six CCs, the flag alone is not imported, and pressing switch 6 once fixes a unit that is still on CC 0-5.

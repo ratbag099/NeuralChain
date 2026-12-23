@@ -33,4 +33,7 @@ namespace SessionFile
 
     /** At start-up, before the window opens: applies a staged import. Returns a line for the log ({} if none). */
     String applyPending();
+
+    /** Why the import at this start was called off, for the user ({} if it was not). */
+    String getImportProblem();
 }

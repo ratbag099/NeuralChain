@@ -224,6 +224,9 @@ MainComponent::MainComponent (bool isPlugin)
     const auto& previous = SessionMonitor::getPreviousSessionMessage();
     if (previous.isNotEmpty() && ! pluginMode)
         view->showMessage (previous + "  (menu: Crash reports and logs folder)", 15000);
+
+    if (const auto problem = SessionFile::getImportProblem(); problem.isNotEmpty() && ! pluginMode)
+        view->showMessage (problem, 20000);
 }
 
 MainComponent::~MainComponent()
@@ -311,6 +314,12 @@ void MainComponent::changeListenerCallback (ChangeBroadcaster* source)
         if (restoringSession && ! engine.isLoading())
             restoringSession = false;
 
+        if (defaultChainBlocks > 0 && engine.getNumSlots() >= defaultChainBlocks)
+        {
+            defaultChainBlocks = 0;
+            engine.clearDirty();
+        }
+
         // a chain built from a plugin preset is saved into its slot once all blocks are loaded
         if (saveWhenLoaded && ! engine.isLoading())
         {
@@ -333,7 +342,7 @@ void MainComponent::changeListenerCallback (ChangeBroadcaster* source)
 /** A new, empty preset gets Amp -> Cab -> EQ from the first plugin that has all three. */
 void MainComponent::ensureDefaultChain()
 {
-    if (restoringSession || engine.isLoading() || engine.getNumSlots() > 0)
+    if (restoringSession || engine.isLoading() || engine.getNumSlots() > 0 || defaultChainBlocks > 0)
         return;
 
     auto core = catalog.defaultCore();
@@ -349,8 +358,9 @@ void MainComponent::ensureDefaultChain()
         std::optional<ModuleSpec> cab, eq;
         if (core.size() > 1) cab = core[1];
         if (core.size() > 2) eq = core[2];
+        // it is not an edit: changeListenerCallback clears "edited" once all of its blocks are there
+        defaultChainBlocks = 1 + (cab ? 1 : 0) + (eq ? 1 : 0);
         engine.placeRig (core[0], cab, eq, { 0, 0, 2 });
-        Timer::callAfterDelay (1500, [safe = SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->engine.clearDirty(); });
     }
 }
 
@@ -494,26 +504,56 @@ void MainComponent::updateHeader()
     view->setPreset (PresetLibrary::locationText (currentPreset), currentName, engine.isDirty());
 }
 
-void MainComponent::loadPreset (int index)
+void MainComponent::keepEdits()
 {
-    index = jlimit (0, PresetLibrary::numPresets - 1, index);
+    const bool autoSave = (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true);
 
     // A/B: while the saved version (B) is playing, the edits (A) wait off the engine - keep them like any edits
     if (abStored != nullptr)
     {
-        if (abOnSaved && ! engine.isDirty() && (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true))
+        if (abOnSaved && ! engine.isDirty() && autoSave)
             library.saveXml (*abStored, currentPreset, currentName);
         abStored.reset();
         abOnSaved = false;
     }
 
-    // unsaved edits are kept with the preset they belong to (like a hardware unit set to auto-save)
-    if (engine.isDirty() && ! engine.isLoading() && (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true))
+    // unsaved edits are kept with the preset they belong to (like a hardware unit set to auto-save); a default chain
+    // that is still being placed is not an edit
+    if (autoSave && engine.isDirty() && ! engine.isLoading() && defaultChainBlocks == 0)
         if (library.save (engine, currentPreset, currentName))
             Logger::writeToLog ("Saved edits of " + PresetLibrary::shortLocation (currentPreset) + " before switching");
 
+    defaultChainBlocks = 0;
+}
+
+int MainComponent::slotForNewChain() const
+{
+    for (int i = 0; i < PresetLibrary::numPresets; ++i)
+    {
+        const int candidate = (currentPreset + i) % PresetLibrary::numPresets;
+        if (! library.exists (candidate))
+            return candidate;
+    }
+    return -1;
+}
+
+void MainComponent::loadPreset (int index)
+{
+    index = jlimit (0, PresetLibrary::numPresets - 1, index);
+
+    keepEdits();
+
     String name;
     const auto result = library.load (engine, index, name);
+
+    // not readable: stay on the preset that is still playing - its edits must not be saved over the other file
+    if (result.isNotEmpty() && result != "empty")
+    {
+        view->showMessage (result, 8000);
+        updateHeader();
+        return;
+    }
+
     currentPreset = index;
 
     if (result == "empty")
@@ -521,10 +561,6 @@ void MainComponent::loadPreset (int index)
         engine.clearChain();
         currentName = "New preset";
         ensureDefaultChain();
-    }
-    else if (result.isNotEmpty())
-    {
-        view->showMessage (result, 8000);
     }
     else
     {
@@ -669,11 +705,13 @@ void MainComponent::deletePreset (int index)
             safe->view->showMessage ("Deleted preset " + PresetLibrary::shortLocation (index) + " (moved to the recycle bin)", 4000);
             Logger::writeToLog ("Preset " + PresetLibrary::shortLocation (index) + " deleted");
 
-            // the loaded chain stays playing, but it no longer has a saved copy
+            // the loaded chain stays playing, but it does not count as edited: autosave would bring the deleted
+            // preset back at the next preset change
             if (index == safe->currentPreset)
             {
-                safe->engine.markDirty();
-                safe->engine.sendChangeMessage();
+                safe->abStored.reset();
+                safe->abOnSaved = false;
+                safe->engine.clearDirty();
             }
         }
         else
@@ -716,8 +754,7 @@ void MainComponent::importPluginPreset (const PluginPresets::Entry& entry, const
             return;
 
         auto& self = *safe;
-        if (self.engine.isDirty() && ! self.engine.isLoading() && (bool) AppSettings::get().getValue ("autoSaveOnSwitch", true))
-            self.library.save (self.engine, self.currentPreset, self.currentName);
+        self.keepEdits();
 
         const auto error = self.engine.importPluginPreset (entry.file, self.catalog.forPlugin (pluginName));
         if (error.isNotEmpty())
@@ -753,7 +790,15 @@ void MainComponent::renamePreset()
 
 void MainComponent::newPreset()
 {
-    if (engine.isDirty())
+    // never on top of a saved preset: autosave would overwrite it at the next preset change
+    const int slot = slotForNewChain();
+    if (slot < 0)
+    {
+        view->showMessage ("All 128 preset slots are used - delete one first (PRESETS, DELETE)", 6000);
+        return;
+    }
+
+    if (engine.isDirty() && defaultChainBlocks == 0)
     {
         view->confirm ("Start an empty preset?", "The unsaved changes of " + currentName + " are lost (save first with Ctrl+S or the menu).",
                        "DISCARD CHANGES", true, [safe = SafePointer<MainComponent> (this)]
@@ -767,11 +812,19 @@ void MainComponent::newPreset()
         return;
     }
 
+    keepEdits();   // A/B on the saved side: the edits that wait off the engine
+    saveWhenLoaded = false;
     engine.clearChain();
     engine.setMetronomeInPreset (false);   // a new preset starts on the global metronome settings
+    engine.clearDirty();                   // (which counts as an edit)
+    currentPreset = slot;
     currentName = "New preset";
     ensureDefaultChain();
+    rememberCurrent();
     updateHeader();
+    view->refreshPresets();
+    foot->setBrowseBank (PresetLibrary::bankOf (slot));
+    view->showMessage ("New preset in " + PresetLibrary::shortLocation (slot), 3000);
 }
 
 void MainComponent::importChain()
@@ -784,6 +837,16 @@ void MainComponent::importChain()
             return;
 
         AppSettings::get().setLastChainDir (f.getParentDirectory());
+
+        // into an empty slot, like a plugin preset: the current preset is not replaced
+        const int slot = slotForNewChain();
+        if (slot < 0)
+        {
+            view->showMessage ("All 128 preset slots are used - delete one first (PRESETS, DELETE)", 6000);
+            return;
+        }
+
+        keepEdits();
         const auto error = ChainFile::load (engine, f);
         if (error.isNotEmpty())
         {
@@ -793,8 +856,16 @@ void MainComponent::importChain()
 
         if (auto xml = parseXML (f))
             currentName = xml->getStringAttribute ("name", f.getFileNameWithoutExtension());
-        engine.markDirty();
+        if (engine.isLoading())
+            engine.markDirtyAfterLoad();   // the end of the load would clear a plain markDirty
+        else
+            engine.markDirty();
+        saveWhenLoaded = false;
+        currentPreset = slot;
+        rememberCurrent();
         updateHeader();
+        view->refreshPresets();
+        foot->setBrowseBank (PresetLibrary::bankOf (slot));
         view->showMessage ("Imported into " + PresetLibrary::shortLocation (currentPreset) + " - save to keep it", 5000);
     });
 }

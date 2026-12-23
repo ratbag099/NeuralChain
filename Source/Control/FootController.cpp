@@ -12,12 +12,15 @@ FootController::FootController (AudioDeviceManager& dm, ChainEngine& e)
     mode = (Mode) jlimit (0, numModes - 1, (int) AppSettings::get().getValue ("footMode", 0));
     deviceManager.addMidiInputDeviceCallback ({}, this);
     refreshInputs();
+    knownInputs = MidiInput::getAvailableDevices();
+    deviceListConnection = MidiDeviceListConnection::make ([this] { devicesChanged = true; triggerAsyncUpdate(); });
     startTimer (40);
 }
 
 FootController::~FootController()
 {
     stopTimer();
+    deviceListConnection.reset();
     deviceManager.removeMidiInputDeviceCallback ({}, this);
     cancelPendingUpdate();
 }
@@ -98,6 +101,24 @@ void FootController::refreshInputs()
     }
 }
 
+void FootController::inputDevicesChanged()
+{
+    const auto now = MidiInput::getAvailableDevices();
+
+    // an unplugged input stays "enabled" in JUCE although its connection is gone, and would never be opened again
+    // when it comes back under the same name: close it now
+    for (auto& old : knownInputs)
+        if (! now.contains (old) && deviceManager.isMidiInputDeviceEnabled (old.identifier))
+        {
+            deviceManager.setMidiInputDeviceEnabled (old.identifier, false);
+            Logger::writeToLog ("MIDI input disconnected: " + old.name);
+        }
+
+    knownInputs = now;
+    refreshInputs();
+    sendChangeMessage();
+}
+
 bool FootController::hasLiveLogic() const
 {
     for (auto& d : MidiInput::getAvailableDevices())
@@ -161,6 +182,9 @@ void FootController::handleHostMidi (const MidiMessage& m)
 
 void FootController::handleAsyncUpdate()
 {
+    if (devicesChanged.exchange (false))
+        inputDevicesChanged();
+
     std::vector<MidiMessage> pending;
     {
         const ScopedLock sl (lock);
@@ -560,9 +584,7 @@ void FootController::tap (int sw)
             else
             {
                 // PREV / NEXT SONG: its first preset (when no song was played yet, NEXT starts the first song)
-                const bool started = setlists->getPosition() >= 0;
-                const int target = started ? song + (sw == 4 ? -1 : 1) : 0;
-                if (isPositiveAndBelow (target, setlists->getNumSongs()))
+                if (const int target = getSongBeside (sw == 4 ? -1 : 1); target >= 0)
                     loadSongPreset (target, 0);
             }
             break;
@@ -577,6 +599,19 @@ int FootController::getShownSong() const
     if (setlists == nullptr || setlists->getNumSongs() == 0)
         return -1;
     return jmax (0, setlists->getPosition());
+}
+
+int FootController::getSongBeside (int direction) const
+{
+    if (setlists == nullptr)
+        return -1;
+
+    const int position = setlists->getPosition();
+    const int step = position >= 0 ? direction : 1;
+    for (int i = position >= 0 ? position + direction : 0; isPositiveAndBelow (i, setlists->getNumSongs()); i += step)
+        if (setlists->getPreset (i, 0) >= 0)
+            return i;
+    return -1;
 }
 
 void FootController::loadSongPreset (int song, int index)
@@ -816,11 +851,11 @@ FootController::SwitchInfo FootController::describe (int sw) const
             {
                 const bool prev = sw == 4;
                 info.label = prev ? "PREV SONG" : "NEXT SONG";
-                const int target = started ? song + (prev ? -1 : 1) : 0;
-                info.sub = isPositiveAndBelow (target, numSongs) ? String (target + 1) + ". " + songTitle (target)
+                const int target = getSongBeside (prev ? -1 : 1);
+                info.sub = target >= 0 ? String (target + 1) + ". " + songTitle (target)
                                                                  : (prev ? String ("first song") : String ("last song"));
                 info.colour = Colour (0xffe6e8ec);
-                info.enabled = isPositiveAndBelow (target, numSongs);
+                info.enabled = target >= 0;
             }
             break;
         }
