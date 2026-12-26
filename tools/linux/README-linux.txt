@@ -37,4 +37,10 @@ Captures and IRs
 
 Audio
 - AUDIO drawer: choose JACK (PipeWire) or ALSA and your interface. 128 or 256 samples is a good start.
+- With JACK (PipeWire) the app cannot set the buffer: run-neuralchain.sh asks for 256 samples. Another size: start it
+  with NEURALCHAIN_BUFFER=128 (or 512 if it drops out); in Steam > Properties > Launch options:
+  NEURALCHAIN_BUFFER=128 %command%
+  Tap CPU in the header to see the round-trip latency.
+- Before a gig: in SteamOS set the sleep and screen-dim timers to "never" (Settings > Power / Display). NeuralChain asks
+  the system to stay awake, but Game Mode may not listen, and a foot controller does not count as activity.
 - Steam Deck CPU: a standard NAM capture uses a good part of one core; "feather" / "lite" captures use much less.

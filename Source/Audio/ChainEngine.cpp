@@ -902,7 +902,34 @@ int ChainEngine::spareCap() const
 {
     // gapless changes build the next preset beside the playing one, so the playing preset's instances are kept too
     // enough room for every preset being prepared (a setlist song keeps all of its presets ready)
-    return jmax (maxSpares, preparedNeed) + (gapless ? getNumInstances() : 0) + (int) warmPlugins.size();
+    int forGig = 0;
+    for (auto& [key, need] : gig)
+        forGig += need.count;
+    return jmax (maxSpares, preparedNeed) + (gapless ? getNumInstances() : 0) + (int) warmPlugins.size() + forGig;
+}
+
+int ChainEngine::countInstances (const String& key) const
+{
+    int n = 0;
+    auto add = [&] (const std::vector<Block>& set)
+    {
+        for (auto& b : set)
+            if (b.proc != nullptr && b.proc->hasOwnInstance() && ! b.proc->isInstanceDead() && pluginKey (b.proc->getSpec()) == key)
+                ++n;
+    };
+    add (blocks);
+    add (outgoing);
+    add (reusePool);
+    add (spares);
+    for (auto& t : tails)
+        add (t.blocks);
+    return n;
+}
+
+bool ChainEngine::isShortForGig (const String& key) const
+{
+    const auto it = gig.find (key);
+    return it != gig.end() && countInstances (key) < it->second.count;
 }
 
 bool ChainEngine::isLastWarmSpare (const Block& b) const
@@ -915,10 +942,12 @@ bool ChainEngine::isLastWarmSpare (const Block& b) const
 
 void ChainEngine::trimSpares()
 {
-    // the oldest spares go first, but never the last one of a plugin that is kept warm
+    // the oldest spares go first, but never the last one of a plugin that is kept warm or one the setlist needs
     for (size_t i = 0; i < spares.size() && (int) spares.size() > spareCap();)
     {
-        if (isLastWarmSpare (spares[i]))
+        const auto key = pluginKey (spares[i].proc->getSpec());
+        const auto need = gig.find (key);
+        if (isLastWarmSpare (spares[i]) || (need != gig.end() && countInstances (key) <= need->second.count))
         {
             ++i;
             continue;
@@ -942,7 +971,7 @@ void ChainEngine::parkSpare (Block b)
 
     unlink (b.proc);
 
-    if (! b.proc->hasOwnInstance() || (int) spares.size() >= spareCap())
+    if (! b.proc->hasOwnInstance() || ((int) spares.size() >= spareCap() && ! isShortForGig (pluginKey (b.proc->getSpec()))))
     {
         destroyBlock (b);
         return;
@@ -957,11 +986,7 @@ void ChainEngine::parkSpare (Block b)
 void ChainEngine::setMaxSpareInstances (int n)
 {
     maxSpares = jlimit (0, 12, n);
-    while ((int) spares.size() > maxSpares)
-    {
-        destroyBlock (spares.front());
-        spares.erase (spares.begin());
-    }
+    trimSpares();   // keeps what the next presets, the warm plugins and the setlist need
 }
 
 void ChainEngine::placeBlock (Block b)
@@ -3302,14 +3327,101 @@ void ChainEngine::prepareInstancesFor (const std::vector<std::unique_ptr<XmlElem
     for (auto& [key, n] : most)
         preparedNeed += n;
 
+    if (gig.empty())
+        prepareFailed.clear();   // else not on stage: every try holds up the footswitches
+
     if (! preparing)
         prepareNext();
+}
+
+void ChainEngine::prepareGig (const std::vector<std::unique_ptr<XmlElement>>& chains)
+{
+    gig.clear();
+    prepareFailed.clear();
+
+    // per plugin, what the two presets that use most of it need: a gapless change has both loaded at once
+    struct Top { int first = 0, second = 0; };
+    std::map<String, Top> top;
+
+    for (auto& xml : chains)
+    {
+        if (xml == nullptr)
+            continue;
+
+        auto items = itemsFromXml (*xml, true);
+        markGuests (items);
+
+        std::map<String, int> need;
+        for (auto& item : items)
+            if (! item.guest && ! item.spec.isNative() && ! pluginFileMissing (item.spec.plugin))
+            {
+                const auto key = pluginKey (item.spec);
+                ++need[key];
+                gig[key].spec = item.spec;
+            }
+
+        for (auto& [key, n] : need)
+        {
+            auto& t = top[key];
+            if (n > t.first)        { t.second = t.first; t.first = n; }
+            else if (n > t.second)  { t.second = n; }
+        }
+    }
+
+    for (auto& [key, need] : gig)
+        need.count = top[key].first + (gapless ? top[key].second : 0);
+
+    if (! preparing)
+        prepareNext();
+}
+
+ChainEngine::GigStatus ChainEngine::getGigStatus() const
+{
+    GigStatus s;
+    bool waiting = false;
+    for (auto& [key, need] : gig)
+    {
+        const int have = jmin (need.count, countInstances (key));
+        s.needed += need.count;
+        s.loaded += have;
+        if (have < need.count)
+        {
+            if (prepareFailed.count (key) > 0)
+                s.failed.addIfNotAlreadyThere (need.spec.plugin.name);
+            else
+                waiting = true;
+        }
+    }
+    s.busy = waiting && (preparing || isLoading());
+    return s;
+}
+
+StringArray ChainEngine::findMissing (const XmlElement& chain)
+{
+    StringArray out;
+    for (auto& item : itemsFromXml (chain, true))
+    {
+        if (pluginFileMissing (item.spec.plugin))
+            out.addIfNotAlreadyThere (item.spec.plugin.name + " is not installed");
+
+        if (item.spec.isNative() && item.state.getSize() > 8)
+            if (auto block = AudioProcessor::getXmlFromBinary (item.state.getData(), (int) item.state.getSize()))
+                if (block->hasAttribute ("file"))
+                {
+                    const auto path = block->getStringAttribute ("file");
+                    if (path.isEmpty())
+                        out.addIfNotAlreadyThere (item.spec.title() + " has no file chosen");
+                    else if (! File::isAbsolutePath (path) || ! File (path).existsAsFile())
+                        out.addIfNotAlreadyThere ("file missing: " + path.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false));
+                }
+    }
+    return out;
 }
 
 void ChainEngine::prepareNext()
 {
     preparing = false;
-    if (toPrepare.empty() && warmPlugins.empty())
+    if (toPrepare.empty() && warmPlugins.empty() && gig.empty())
         return;
 
     WeakReference<ChainEngine> weak (this);
@@ -3331,11 +3443,23 @@ void ChainEngine::prepareNext()
                 ++available[pluginKey (b.proc->getSpec())];
 
     std::optional<ModuleSpec> missing;
+
+    // GET READY first
+    for (auto& [key, need] : gig)
+        if (prepareFailed.count (key) == 0 && isShortForGig (key))
+        {
+            missing = need.spec;
+            break;
+        }
+    const bool forGig = missing.has_value();
+
     for (auto& items : toPrepare)
     {
+        if (missing)
+            break;
         std::map<String, int> need;
         for (auto& item : items)
-            if (! item.guest && ! pluginFileMissing (item.spec.plugin))
+            if (! item.guest && ! pluginFileMissing (item.spec.plugin) && prepareFailed.count (pluginKey (item.spec)) == 0)
                 if (++need[pluginKey (item.spec)] > available[pluginKey (item.spec)] && ! missing)
                     missing = item.spec;
         if (missing)
@@ -3345,13 +3469,13 @@ void ChainEngine::prepareNext()
     // plugins kept warm: one spare of each, so no preset waits for a plugin's first instance
     if (! missing)
         for (auto& w : warmPlugins)
-            if (available[pluginKey (w)] == 0 && ! pluginFileMissing (w.plugin))
+            if (available[pluginKey (w)] == 0 && ! pluginFileMissing (w.plugin) && prepareFailed.count (pluginKey (w)) == 0)
             {
                 missing = w;
                 break;
             }
 
-    if (! missing || (int) spares.size() >= spareCap())
+    if (! missing || (! forGig && (int) spares.size() >= spareCap()))
     {
         toPrepare.clear();
         return;
@@ -3370,7 +3494,7 @@ void ChainEngine::prepareNext()
     const auto t0 = Time::getMillisecondCounterHiRes();
 
     formatManager.createPluginInstanceAsync (spec.plugin, sr, bs,
-        [weak, spec, t0] (std::unique_ptr<AudioPluginInstance> instance, const String&)
+        [weak, spec, t0] (std::unique_ptr<AudioPluginInstance> instance, const String& error)
     {
         auto* self = weak.get();
         if (self == nullptr)
@@ -3378,8 +3502,12 @@ void ChainEngine::prepareNext()
 
         if (instance == nullptr)
         {
+            Logger::writeToLog ("Could not prepare a spare " + spec.plugin.name + " instance: " + error);
+            self->prepareFailed.insert (pluginKey (spec));
             self->toPrepare.clear();
             self->preparing = false;
+            if (! self->gig.empty())
+                self->prepareNext();   // the setlist's other plugins
             return;
         }
 

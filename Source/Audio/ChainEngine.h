@@ -152,6 +152,19 @@ public:
         quick. 'chains' = saved presets (XML). Runs one instance at a time while nothing else loads. The spare pool
         grows to hold all of them at once (per plugin, the most any of them uses). */
     void prepareInstancesFor (const std::vector<std::unique_ptr<XmlElement>>& chains);
+
+    /** GET READY: loads - and keeps - enough instances to change between any two of these presets without loading a
+        plugin. (Plugins load on the message thread: while one does, footswitches wait.) Empty = nothing is kept. */
+    void prepareGig (const std::vector<std::unique_ptr<XmlElement>>& chains);
+    struct GigStatus
+    {
+        int loaded = 0, needed = 0;       // plugin instances
+        bool busy = false;                // still loading
+        StringArray failed;               // plugins that did not load
+    };
+    GigStatus getGigStatus() const;
+    /** What a saved preset needs that is not on this computer: plugins, captures, IRs. */
+    StringArray findMissing (const XmlElement& chain);
     /** Keep one spare instance of each of these plugins loaded (loaded in the background, kept by the spare trimming),
         so a preset never waits for the first instance of a plugin. Empty = off. */
     void setWarmPlugins (std::vector<ModuleSpec>);
@@ -434,6 +447,11 @@ private:
     std::vector<std::vector<LoadItem>> toPrepare;   // presets whose instances are being loaded in the background
     std::vector<ModuleSpec> warmPlugins;            // one spare of each of these is kept loaded
     bool isLastWarmSpare (const Block&) const;
+    struct GigNeed { ModuleSpec spec; int count = 0; };
+    std::map<String, GigNeed> gig;                  // plugin -> instances to keep (GET READY)
+    std::set<String> prepareFailed;                 // plugins that did not load in the background: not tried again and again
+    int countInstances (const String& key) const;   // everywhere: playing, ringing out, spare
+    bool isShortForGig (const String& key) const;
     bool preparing = false;
     std::map<String, MemoryBlock> defaultStates;   // plugin id -> state of a fresh instance
     std::shared_ptr<std::vector<LoadItem>> pendingItems;

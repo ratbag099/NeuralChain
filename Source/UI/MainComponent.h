@@ -97,6 +97,21 @@ private:
     Setlists setlists;
     std::map<String, uint32> lastAutoRestart;   // plugin name -> when its crashed helper was last restarted (ms)
     void showSetlists();
+
+    // GET READY (setlists): every preset of the active setlist checked, its plugins loaded and kept
+    void getReady();
+    String gigSignature() const;          // the presets of the active setlist, to notice changes
+    String gigCheckedFor;
+    StringArray gigProblems;
+    int gigPresets = 0;
+    bool gigAnnounce = false;             // tell the user when it is done
+
+    /** Once a second: a lost foot controller or audio device shows as a red bar. */
+    void updateAlerts();
+    bool hadAudio = false;
+    int secondsWithoutAudio = 0;
+    double lastPpq = -1.0;
+    String audioName, audioType, replacedAudio;   // the device in use / the one that vanished and was replaced
     void movePreset (int from, int to);   // drag in PRESETS (asked first when it replaces one)
     void adviseBufferSize();          // warns once when the audio buffer is below 64 samples
     /** Touch controls always on (menu, Ctrl+T, --touch at launch): hides the mouse pointer. Remembered. */

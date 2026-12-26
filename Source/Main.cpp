@@ -5,6 +5,7 @@
 #include "Plugins/WineBridge.h"
 #include "Native/NativeBlocks.h"
 #include "Settings/CrashHandler.h"
+#include "Settings/KeepAwake.h"
 #include "Settings/Logging.h"
 #include "Settings/SessionMonitor.h"
 #include "UI/MainComponent.h"
@@ -72,6 +73,7 @@ public:
         WineBridge::installWineLoader();
 
         mainWindow = std::make_unique<MainWindow> (getApplicationName());
+        KeepAwake::set (true);
     }
 
     void shutdown() override
@@ -82,6 +84,7 @@ public:
             return;   // must not touch the main app's lock file, settings or log
         }
 
+        KeepAwake::set (false);
         mainWindow = nullptr;
         Logger::writeToLog ("Clean shutdown.");
         SessionMonitor::end();

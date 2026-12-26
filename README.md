@@ -9,6 +9,15 @@ TONE3000 browsing - as a standalone app and as a VST3 plugin for DAWs. Built wit
 
 ## Changes since 0.16
 
+- **GET READY** (menu > Setlists): checks every preset of the active setlist (empty slots, plugins that are not
+  installed, missing captures / IRs) and loads all the plugins it needs, enough to change between any two of its
+  presets. Do it before the show: footswitches wait while a plugin loads, afterwards nothing has to.
+- **Warnings you cannot miss**: a red bar over every view, stage view too, when the foot controller or the audio
+  device is lost (or another audio device took over). Tap it to hide it.
+- **Empty presets are ignored by the footswitches** (and program changes): the sound stays as it is. NEW or PRESETS
+  still open an empty slot.
+- **No sleep** while NeuralChain runs: the screen stays on. (Steam Deck: see `tools/linux/README-linux.txt`.)
+- **Steam Deck: 256-sample buffer** asked for by `run-neuralchain.sh`; `NEURALCHAIN_BUFFER=128` changes it.
 - **Fixes: presets and files.** NEW and Import .nchain go to an empty slot instead of the loaded preset's, a deleted
   preset is not brought back by autosave, and empty slots no longer fill up with "New preset". A session import checks
   its backup and every file before it replaces anything (and says so if it was called off), and keeps two different

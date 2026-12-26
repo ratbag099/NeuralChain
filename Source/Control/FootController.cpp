@@ -107,15 +107,34 @@ void FootController::inputDevicesChanged()
 
     // an unplugged input stays "enabled" in JUCE although its connection is gone, and would never be opened again
     // when it comes back under the same name: close it now
+    const auto wanted = StringArray::fromLines (AppSettings::get().getValue ("midiInputs", String()).toString());
     for (auto& old : knownInputs)
-        if (! now.contains (old) && deviceManager.isMidiInputDeviceEnabled (old.identifier))
-        {
+    {
+        if (now.contains (old))
+            continue;
+
+        const bool enabled = deviceManager.isMidiInputDeviceEnabled (old.identifier);
+        if (enabled)
             deviceManager.setMidiInputDeviceEnabled (old.identifier, false);
+
+        if (enabled || wanted.contains (old.name) || old.name.containsIgnoreCase ("Live Logic"))
+        {
+            lostInputs.addIfNotAlreadyThere (old.name);
             Logger::writeToLog ("MIDI input disconnected: " + old.name);
         }
+    }
 
     knownInputs = now;
     refreshInputs();
+
+    for (auto& d : now)
+        if (lostInputs.contains (d.name))
+        {
+            lostInputs.removeString (d.name);
+            Logger::writeToLog ("MIDI input connected again: " + d.name);
+            if (onMessage)
+                onMessage (d.name + " is connected again");
+        }
     sendChangeMessage();
 }
 
@@ -232,7 +251,7 @@ void FootController::handleMessage (const MidiMessage& m)
         {
             const int index = jlimit (0, PresetLibrary::numPresets - 1, m.getProgramChangeNumber());
             browseBank = PresetLibrary::bankOf (index);
-            onLoadPreset (index);
+            loadSavedPreset (index);
         }
         return;
     }
@@ -547,8 +566,7 @@ void FootController::tap (int sw)
         case Mode::presets:
             if (sw < PresetLibrary::perBank)
             {
-                if (onLoadPreset)
-                    onLoadPreset (browseBank * PresetLibrary::perBank + sw);
+                loadSavedPreset (browseBank * PresetLibrary::perBank + sw);
             }
             else
             {
@@ -614,6 +632,19 @@ int FootController::getSongBeside (int direction) const
     return -1;
 }
 
+void FootController::loadSavedPreset (int index)
+{
+    if (getPresetName && getPresetName (index).isEmpty())
+    {
+        if (onMessage)
+            onMessage ("Preset " + PresetLibrary::shortLocation (index) + " is empty - the sound stays as it is");
+        return;
+    }
+
+    if (onLoadPreset)
+        onLoadPreset (index);
+}
+
 void FootController::loadSongPreset (int song, int index)
 {
     if (setlists == nullptr)
@@ -624,8 +655,7 @@ void FootController::loadSongPreset (int song, int index)
         return;
 
     setlists->setPosition (song);   // before the load: the app preloads this song's other presets afterwards
-    if (onLoadPreset)
-        onLoadPreset (slot);
+    loadSavedPreset (slot);
 }
 
 void FootController::setBrowseBank (int bank)

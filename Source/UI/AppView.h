@@ -40,6 +40,8 @@ public:
     void setPreset (const String& location, const String& name, bool edited)  { header.setPreset (location, name, edited); }
     void showMessage (const String&, int milliseconds = 6000);
     void setStatus (const String&, bool warn);
+    /** A red bar over every view (stage view too) until the text is empty again or it is tapped; a new text shows again. */
+    void setAlert (const String&);
     void slotAboutToBeRemoved (SlotProcessor*);
     /** The block's processor changed (shared instance joined / left): keep its editor open on the new one. */
     void slotReplaced (SlotProcessor* old, SlotProcessor* now);
@@ -138,6 +140,15 @@ private:
         void paint (Graphics& g) override               { g.fillAll (Colours::black.withAlpha (0.55f)); }
         void mouseDown (const MouseEvent&) override     { if (onClick) onClick(); }
     };
+
+    struct AlertBar final : public Component
+    {
+        String text;
+        void paint (Graphics&) override;
+        void mouseUp (const MouseEvent&) override       { setVisible (false); }
+    };
+    AlertBar alertBar;
+    void placeAlert();
 
     void changeListenerCallback (ChangeBroadcaster*) override;
     void timerCallback() override;

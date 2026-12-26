@@ -115,8 +115,106 @@ private:
     Rectangle<int> titleArea;
 };
 
+/** GET READY: what is being loaded and what is wrong, over the song's presets column. */
+class SetlistBox::ReadyPanel final : public Component,
+                                     private Timer
+{
+public:
+    explicit ReadyPanel (SetlistBox& o) : owner (o)
+    {
+        close.setFontSize (16.0f);
+        close.onClick = [this] { owner.closeReady(); };
+        addAndMakeVisible (close);
+        timerCallback();
+        startTimerHz (5);
+    }
+
+    void resized() override             { close.setBounds (getLocalBounds().removeFromBottom (52)); }
+
+    void paint (Graphics& g) override
+    {
+        g.fillAll (Theme::panel);
+        auto r = getLocalBounds().toFloat();
+        r.removeFromBottom (62.0f);
+
+        drawFittedLine (g, "GET READY", r.removeFromTop (22.0f), Justification::centredLeft,
+                        Theme::font (15.0f, true).withExtraKerningFactor (0.1f), Theme::accentInk);
+        r.removeFromTop (10.0f);
+
+        const bool allLoaded = status.loaded >= status.needed;
+        const bool good = ! status.busy && ! status.stale && allLoaded && status.problems.isEmpty() && status.numPresets > 0;
+        String title, detail;
+        if (status.stale)
+        {
+            title = "The setlist changed";
+            detail = "Press GET READY again.";
+        }
+        else if (status.busy)
+        {
+            title = "Loading plugins " + String (status.loaded) + " / " + String (status.needed);
+            detail = "Footswitches and screen stall for a few seconds at a time. Wait until this is done.";
+        }
+        else if (good)
+        {
+            title = "Ready to play";
+            detail = String (status.numPresets) + (status.numPresets == 1 ? " preset" : " presets")
+                     + " checked, every plugin is loaded. It stays loaded until you quit.";
+        }
+        else if (status.numPresets == 0 && status.problems.isEmpty())
+        {
+            title = "Nothing to load";
+            detail = "This setlist has no songs yet.";
+        }
+        else
+        {
+            title = status.problems.isEmpty() ? String ("Not everything is loaded") : "Check these " + String (status.problems.size());
+            detail = allLoaded ? "Everything else is loaded." : "Press GET READY to try again.";
+        }
+
+        drawFittedLine (g, title, r.removeFromTop (34.0f), Justification::centredLeft, Theme::font (26.0f, true),
+                        good ? Theme::accentInk : (status.busy ? Theme::text : Theme::warn));
+        r.removeFromTop (6.0f);
+        auto bar = r.removeFromTop (10.0f);
+        g.setColour (Theme::divider);
+        g.fillRoundedRectangle (bar, 5.0f);
+        g.setColour (Theme::accent);
+        if (status.needed > 0)
+            g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * jlimit (0.0f, 1.0f, (float) status.loaded / (float) status.needed)), 5.0f);
+        r.removeFromTop (10.0f);
+        drawWrappedLines (g, detail, r.removeFromTop (48.0f), Justification::topLeft, Theme::font (17.0f), Theme::text2, 2, 23.0f);
+        r.removeFromTop (8.0f);
+
+        constexpr float rowHeight = 46.0f;
+        const int fit = jmax (1, (int) (r.getHeight() / rowHeight));
+        const int n = status.problems.size();
+        for (int i = 0; i < jmin (n, fit); ++i)
+        {
+            const bool more = i == fit - 1 && n > fit;
+            drawWrappedLines (g, more ? "... and " + String (n - i) + " more (all of them are in the log)" : status.problems[i],
+                              r.removeFromTop (rowHeight), Justification::topLeft, Theme::font (16.0f, true), Theme::warn, 2, 21.0f);
+        }
+    }
+
+private:
+    void timerCallback() override
+    {
+        if (owner.getReadyStatus)
+            status = owner.getReadyStatus();
+        repaint();
+    }
+
+    SetlistBox& owner;
+    ReadyStatus status;
+    BarButton close { "CLOSE" };
+};
+
 SetlistBox::SetlistBox (Setlists& s) : setlists (s)
 {
+    readyButton.setFontSize (18.0f);
+    readyButton.setFilled (true);
+    readyButton.onClick = [this] { showReady(); };
+    addAndMakeVisible (readyButton);
+
     setlistButton.setFontSize (18.0f);
     setlistButton.onClick = [this] { showSetlistMenu(); };
     addAndMakeVisible (setlistButton);
@@ -266,6 +364,27 @@ void SetlistBox::showChooser()
     addAndMakeVisible (*chooser);
     chooser->setBounds (presetsColumn);
     chooser->focus();
+}
+
+void SetlistBox::showReady()
+{
+    if (onGetReady)
+        onGetReady();
+
+    chooser.reset();
+    readyPanel = std::make_unique<ReadyPanel> (*this);
+    addAndMakeVisible (*readyPanel);
+    readyPanel->setBounds (presetsColumn);
+}
+
+void SetlistBox::closeReady()
+{
+    // called from the panel's own click: delete it after the click has finished
+    MessageManager::callAsync ([safe = SafePointer<SetlistBox> (this)]
+    {
+        if (safe != nullptr)
+            safe->readyPanel.reset();
+    });
 }
 
 void SetlistBox::addFromChooser (int slot)
@@ -472,7 +591,10 @@ void SetlistBox::resized()
     auto r = getLocalBounds().reduced (20, 16);
     titleArea = r.removeFromTop (24);
     r.removeFromTop (6);
-    setlistButton.setBounds (r.removeFromTop (52));
+    auto top = r.removeFromTop (52);
+    readyButton.setBounds (top.removeFromRight (190));
+    top.removeFromRight (12);
+    setlistButton.setBounds (top);
     r.removeFromTop (12);
 
     hintArea = r.removeFromBottom (22);
@@ -526,6 +648,8 @@ void SetlistBox::resized()
 
     if (chooser != nullptr)
         chooser->setBounds (presetsColumn);
+    if (readyPanel != nullptr)
+        readyPanel->setBounds (presetsColumn);
 }
 
 void SetlistBox::paint (Graphics& g)
@@ -542,6 +666,9 @@ void SetlistBox::paint (Graphics& g)
 
 void SetlistBox::paintOverChildren (Graphics& g)
 {
+    if (readyPanel != nullptr || chooser != nullptr)
+        return;
+
     // on top of the (empty) lists
     if (setlists.getNumSongs() == 0)
         drawFittedLine (g, "No songs - NEW SONG adds one", songs.getBounds().toFloat().withHeight (60.0f).reduced (16.0f, 0.0f),

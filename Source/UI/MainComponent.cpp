@@ -391,6 +391,9 @@ void MainComponent::timerCallback()
                                    "If it does not come back, restart NeuralChain.", 15000);
             }
 
+    if (tick % 15 == 0)
+        updateAlerts();
+
     if (pluginMode)
         return;   // the session file, autosave and current preset belong to the app
 
@@ -1011,7 +1014,151 @@ void MainComponent::showSetlists()
         setlists.setPosition (song);
         loadPreset (slot);
     };
+    box->onGetReady = [this] { getReady(); };
+    box->getReadyStatus = [this]
+    {
+        SetlistBox::ReadyStatus s;
+        const auto e = engine.getGigStatus();
+        s.stale = gigCheckedFor != gigSignature();
+        s.busy = e.busy;
+        s.loaded = e.loaded;
+        s.needed = e.needed;
+        s.numPresets = gigPresets;
+        s.problems = gigProblems;
+        for (auto& f : e.failed)
+            s.problems.add (f + " could not be loaded");
+        return s;
+    };
     AppOverlay::show (*view, std::move (box), "SETLISTS");
+}
+
+String MainComponent::gigSignature() const
+{
+    String s = String (setlists.getActiveIndex()) + ":";
+    for (int song = 0; song < setlists.getNumSongs(); ++song)
+    {
+        for (int i = 0; i < Setlists::maxPresetsPerSong; ++i)
+            s << setlists.getPreset (song, i) << ",";
+        s << ";";
+    }
+    return s;
+}
+
+void MainComponent::getReady()
+{
+    // the files are checked: edits of the loaded preset that are not saved yet do not count
+    gigCheckedFor = gigSignature();
+    gigProblems.clear();
+    gigPresets = 0;
+
+    std::vector<std::unique_ptr<XmlElement>> chains;
+    std::set<int> seen;
+
+    for (int song = 0; song < setlists.getNumSongs(); ++song)
+    {
+        const auto* s = setlists.getSong (song);
+        if (s == nullptr)
+            continue;
+
+        const auto songText = "Song " + String (song + 1) + (s->name.isNotEmpty() ? " (" + s->name + ")" : String());
+        if (s->presets.empty())
+            gigProblems.add (songText + " has no presets");
+
+        for (const int slot : s->presets)
+        {
+            if (! library.exists (slot))
+            {
+                gigProblems.add (songText + ": preset " + PresetLibrary::shortLocation (slot) + " is empty");
+                continue;
+            }
+            if (! seen.insert (slot).second)
+                continue;
+
+            ++gigPresets;
+            const auto presetText = PresetLibrary::shortLocation (slot) + " " + library.nameOf (slot);
+            auto xml = parseXML (library.fileFor (slot));
+            if (xml == nullptr || ! xml->hasTagName ("NeuralChain"))
+            {
+                gigProblems.add (presetText + ": the file cannot be read");
+                continue;
+            }
+
+            for (auto& missing : engine.findMissing (*xml))
+                gigProblems.add (presetText + ": " + missing);
+            chains.push_back (std::move (xml));
+        }
+    }
+
+    Logger::writeToLog ("Get ready: " + String (gigPresets) + " presets checked, " + String (gigProblems.size()) + " problems");
+    for (auto& p : gigProblems)
+        Logger::writeToLog ("  " + p);
+
+    engine.prepareGig (chains);
+    gigAnnounce = true;
+}
+
+void MainComponent::updateAlerts()
+{
+    if (gigAnnounce)
+        if (const auto gig = engine.getGigStatus(); ! gig.busy)
+        {
+            gigAnnounce = false;
+            const int problems = gigProblems.size() + gig.failed.size();
+            for (auto& f : gig.failed)
+                Logger::writeToLog ("Get ready: " + f + " could not be loaded");
+            if (gigPresets > 0 || problems > 0)
+                view->showMessage (problems == 0 && gig.loaded >= gig.needed
+                                       ? "Ready to play: every plugin of the setlist is loaded."
+                                       : String ("The setlist is not ready - see Setlists > GET READY."), 8000);
+        }
+
+    if (pluginMode)
+        return;   // the DAW owns the audio and MIDI devices
+
+    StringArray alerts;
+    for (auto& name : foot->getLostInputs())
+        alerts.add (name + " disconnected");
+
+    // no device, one that stands still (the tempo grid moves on with every audio block), or JACK without an output
+    auto* dev = deviceManager.getCurrentAudioDevice();
+    const double ppq = Tempo::get().getPpq();
+    const bool runs = dev != nullptr && dev->isPlaying() && ppq != lastPpq
+                      && ! (dev->getTypeName() == "JACK" && dev->getActiveOutputChannels().isZero());
+    lastPpq = ppq;
+    if (runs)
+    {
+        hadAudio = true;
+        secondsWithoutAudio = 0;
+    }
+    else
+    {
+        ++secondsWithoutAudio;
+    }
+
+    // the interface vanished and JUCE opened another device (the PC's own speakers, say). A device that is still
+    // there was changed by the user.
+    if (dev != nullptr && dev->getName() != audioName)
+    {
+        bool vanished = false;
+        for (auto* type : deviceManager.getAvailableDeviceTypes())
+            if (audioName.isNotEmpty() && type->getTypeName() == audioType)
+                vanished = ! type->getDeviceNames (false).contains (audioName) && ! type->getDeviceNames (true).contains (audioName);
+
+        if (dev->getName() == replacedAudio || ! vanished)
+            replacedAudio = {};
+        else if (replacedAudio.isEmpty())
+            replacedAudio = audioName;
+
+        audioName = dev->getName();
+        audioType = dev->getTypeName();
+    }
+
+    if (hadAudio && secondsWithoutAudio >= 3)
+        alerts.add ("No sound: the audio device stopped - check the interface, then menu > AUDIO");
+    else if (replacedAudio.isNotEmpty())
+        alerts.add (replacedAudio + " disconnected - playing through " + audioName);
+
+    view->setAlert (alerts.joinIntoString ("  /  "));
 }
 
 void MainComponent::showMenu()

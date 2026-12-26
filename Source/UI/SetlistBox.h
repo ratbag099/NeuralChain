@@ -16,6 +16,17 @@ public:
     std::function<String (int slot)> getPresetName;      // "" for an empty slot
     std::function<void (int song, int index)> onPlay;    // load preset 'index' of song 'song' of the active setlist
 
+    /** GET READY: checks every preset of the active setlist and loads all of its plugins before the show. */
+    struct ReadyStatus
+    {
+        bool busy = false, stale = false;     // still loading / the setlist changed since
+        int loaded = 0, needed = 0;           // plugin instances
+        int numPresets = 0;
+        StringArray problems;
+    };
+    std::function<void()> onGetReady;
+    std::function<ReadyStatus()> getReadyStatus;
+
     void resized() override;
     void paint (Graphics&) override;
     void paintOverChildren (Graphics&) override;
@@ -54,13 +65,17 @@ private:
 
     class Chooser;
     std::unique_ptr<Chooser> chooser;
+    class ReadyPanel;
+    std::unique_ptr<ReadyPanel> readyPanel;
+    void showReady();
+    void closeReady();
     Rectangle<int> presetsColumn;
 
     Setlists& setlists;
     SongModel songModel { *this };
     PresetModel presetModel { *this };
 
-    BarButton setlistButton { "SETLIST" };
+    BarButton setlistButton { "SETLIST" }, readyButton { "GET READY" };
     ListBox songs, presets;
     BarButton newSongButton { "NEW SONG" }, renameSongButton { "RENAME" }, removeSongButton { "REMOVE" };
     BarButton songUpButton { "UP" }, songDownButton { "DOWN" };

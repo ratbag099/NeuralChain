@@ -108,6 +108,8 @@ public:
     void refreshInputs();                         // enables a connected Live Logic automatically
     String getLastMessageText() const;
     bool hasLiveLogic() const;
+    /** MIDI inputs in use that were unplugged and are not back yet. */
+    const StringArray& getLostInputs() const noexcept   { return lostInputs; }
 
     /** Sets switch 'sw' (0-5) to a CC by hand. */
     void setSwitchCC (int sw, int cc);
@@ -141,6 +143,7 @@ private:
 
     // a controller plugged in (again) while the app runs
     void inputDevicesChanged();
+    StringArray lostInputs;
     Array<MidiDeviceInfo> knownInputs;             // the devices at the last change
     std::atomic<bool> devicesChanged { false };    // set on any thread, handled on the message thread
     MidiDeviceListConnection deviceListConnection;
@@ -148,6 +151,8 @@ private:
     Config config;
     Mode mode = Mode::scenes;
     int browseBank = 0;
+    /** Loads a saved preset; an empty slot only says so (it would replace the sound with a default chain). */
+    void loadSavedPreset (int index);
     void loadSongPreset (int song, int index);  // SETLIST mode: plays preset 'index' of song 'song'
     int learnStep = -1;
     std::array<int, numSwitches> learned {};   // CCs taught so far - used only once all six are in

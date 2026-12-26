@@ -338,6 +338,9 @@ AppView::AppView (ChainEngine& e, ModuleCatalog& cat, PluginScanner& scanner, Kn
     setGearView (gearView);
     updateToolbar();
 
+    alertBar.setAlwaysOnTop (true);
+    addChildComponent (alertBar);
+
     setSize (designWidth, designHeight);
     startTimerHz (4);
 }
@@ -377,8 +380,39 @@ void AppView::updateToolbar()
     }
 }
 
+void AppView::AlertBar::paint (Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat();
+    g.setColour (Colour (0xffc62828));
+    g.fillRoundedRectangle (r, 14.0f);
+    auto area = r.reduced (20.0f, 4.0f);
+    drawFittedLine (g, "TAP TO HIDE", area.removeFromRight (110.0f), Justification::centredRight, Theme::font (14.0f, true), Colours::white.withAlpha (0.75f));
+    drawWrappedLines (g, text, area, Justification::centred, Theme::font (24.0f, true), Colours::white, 2, 28.0f);
+}
+
+void AppView::setAlert (const String& text)
+{
+    if (text == alertBar.text)
+        return;
+
+    alertBar.text = text;
+    alertBar.setVisible (text.isNotEmpty());
+    placeAlert();
+    alertBar.repaint();
+}
+
+void AppView::placeAlert()
+{
+    // stage view and tuner: along the top edge; else over the toolbar, so the header stays in reach
+    const int y = stage.isVisible() || tuner.isVisible() ? 4 : HeaderBar::height + 4;
+    alertBar.setBounds (16, y, getWidth() - 32, 64);
+}
+
 void AppView::timerCallback()
 {
+    if (alertBar.isVisible())
+        placeAlert();
+
     const int cmp = getCompareState ? getCompareState() : 0;
     if (cmp != lastCompareState)
     {
@@ -1212,6 +1246,7 @@ void AppView::resized()
     picker.setBounds (0, 0, getWidth(), getHeight() - FooterBar::height);
     tuner.setBounds (getLocalBounds());
     stage.setBounds (getLocalBounds());
+    placeAlert();
     modeFlash->setBounds (getLocalBounds());
     menuBackdrop.setBounds (getLocalBounds());
     if (menuPanel != nullptr)
